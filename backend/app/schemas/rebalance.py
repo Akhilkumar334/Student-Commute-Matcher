@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
 
 class RebalanceCandidate(BaseModel):
-    trip_id: uuid.UUID
+    trip_id: str
     driver_name: str
     driver_initials: str
     avatar_tone: str
@@ -24,10 +23,10 @@ class RebalanceCandidate(BaseModel):
 class RebalanceEventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
-    cancelled_trip_id: uuid.UUID
-    passenger_id: uuid.UUID
-    selected_trip_id: uuid.UUID | None = None
+    id: str
+    cancelled_trip_id: str
+    passenger_id: str
+    selected_trip_id: str | None = None
     candidates: list[RebalanceCandidate]
     total_affected_passengers: int
     reassigned_passengers: int
@@ -36,13 +35,13 @@ class RebalanceEventOut(BaseModel):
 
 
 class RebalanceAcceptRequest(BaseModel):
-    selected_trip_id: uuid.UUID
+    selected_trip_id: str
 
 
 class NotificationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
+    id: str
     kind: str
     title: str
     body: str

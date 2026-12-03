@@ -72,9 +72,9 @@
 
 ---
 
-## 3. Target Architecture (Firebase + Vercel + FastAPI + PostgreSQL)
+## 3. Target Architecture (Firebase + Vercel + FastAPI)
 
-1. **Monorepo Layout:** `frontend/` (React + Vite + Vercel + Firebase Auth) + `backend/` (FastAPI + SQLAlchemy 2.0 async + Alembic + `firebase-admin`) + `docker-compose.yml` (PostgreSQL 16).
-2. **Firebase Authentication:** Google Sign-In and `+91` Phone OTP handled by Firebase Auth on the client, verified by `firebase-admin` on FastAPI, and linked to PostgreSQL `users.firebase_uid` (with `AUTH_DEV_MODE=true` support for local preview/testing).
-3. **PostgreSQL Persistence & Transactional Safety:** Atomic seat booking and disruption reassignment via `SELECT ... FOR UPDATE` in SQLAlchemy async sessions.
-4. **Vercel Deployment:** SPA hosting via `vercel.json` / `frontend/vercel.json`, using `VITE_API_BASE_URL` (or `/api/*` rewrites) to communicate with the FastAPI backend.
+1. **Monorepo Layout:** `frontend/` (React + Vite + Firebase Auth) + `backend/` (FastAPI + `firebase-admin`) + root `api/index.py` & `vercel.json` for single-project Vercel deployment.
+2. **Firebase Authentication:** Google Sign-In and `+91` Phone OTP handled by Firebase Auth on the client, verified by `firebase-admin` on FastAPI, and linked to Cloud Firestore `users` documents (`firebase_uid`).
+3. **Cloud Firestore Persistence & Transactional Safety:** Atomic seat booking and disruption reassignment via `@firestore.transactional` in `FirestoreStore`, keeping Firestore client security rules locked (`allow read, write: if false;`).
+4. **Vercel Deployment:** Single-project deployment via `vercel.json` (`frontend/dist` static output + `/api/(.*)` routed to FastAPI `api/index.py`).

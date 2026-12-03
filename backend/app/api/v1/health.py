@@ -1,16 +1,14 @@
 """Healthcheck endpoint."""
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
+from app.core.store import StoreProtocol, get_store
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-async def healthcheck(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
-    """Verify API availability and database connectivity."""
-    await db.execute(text("SELECT 1"))
-    return {"status": "ok", "database": "connected"}
+async def healthcheck(store: StoreProtocol = Depends(get_store)) -> dict[str, str]:
+    """Verify API availability and Cloud Firestore connectivity."""
+    await store.ping()
+    return {"status": "ok", "database": "firestore"}

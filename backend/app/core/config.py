@@ -1,5 +1,6 @@
 """Application configuration loaded from environment variables."""
 
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,7 +12,7 @@ BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
-    """Runtime settings for FastAPI, PostgreSQL, and Firebase verification."""
+    """Runtime settings for FastAPI, Firebase Auth, and Cloud Firestore."""
 
     model_config = SettingsConfigDict(
         env_file=(str(ROOT_ENV), str(BACKEND_ENV)),
@@ -21,8 +22,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "CommuteX API"
     API_V1_PREFIX: str = "/api/v1"
-    DATABASE_URL: str = "postgresql+asyncpg://commutex:commutex@localhost:5432/commutex"
-    AUTH_DEV_MODE: bool = True
+    AUTH_DEV_MODE: bool = False
     FIREBASE_PROJECT_ID: str = ""
     FIREBASE_CREDENTIALS_JSON: str = ""
     CORS_ORIGINS: list[str] = [
@@ -38,8 +38,6 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             stripped = value.strip()
             if stripped.startswith("["):
-                import json
-
                 return json.loads(stripped)
             return [item.strip() for item in stripped.split(",") if item.strip()]
         return value

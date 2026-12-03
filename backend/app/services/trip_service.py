@@ -1,16 +1,14 @@
-"""Trip creation, atomic seat reservation, request lifecycle, and timeline queries."""
+"""Trip creation, transactional seat reservation, incoming requests, and timeline queries."""
 
 from __future__ import annotations
 
 import uuid
 from decimal import Decimal
+from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.models import ImpactRecord, RequestStatus, RideRequest, Trip, TripStatus, User
+from app.core.store import StoreProtocol, parse_dt, utc_now_iso
 from app.schemas.trip import (
     DriverSummary,
     IncomingRequestsResponse,
@@ -24,19 +22,24 @@ from app.schemas.trip import (
 from app.services.matching_service import haversine_km, score_trip_match
 
 
-def _build_driver_summary(driver: User) -> DriverSummary:
+def build_driver_summary(driver: dict[str, Any]) -> DriverSummary:
+    """Build DriverSummary DTO from a user document."""
     return DriverSummary(
-        id=driver.id,
-        full_name=driver.full_name,
-        initials=driver.initials,
-        campus_name=driver.campus_name,
-        is_verified=driver.is_verified,
-        avatar_tone=driver.avatar_tone,
-        shared_trips_count=driver.shared_trips_count,
+        id=driver["id"],
+        full_name=driver["full_name"],
+        initials=driver["initials"],
+        campus_name=driver["campus_name"],
+        is_verified=bool(driver.get("is_verified", True)),
+        avatar_tone=driver.get("avatar_tone", "green"),
+        shared_trips_count=int(driver.get("shared_trips_count", 0)),
     )
 
 
-async def create_trip(db: AsyncSession, driver: User, payload: TripCreate) -> Trip:
+async def create_trip(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+    payload: TripCreate,
+) -> dict[str, Any]:
     """Publish a new commute trip offered by a student driver."""
     distance_km = round(
         max(3.5, haversine_km(payload.origin_lat, payload.origin_lng, payload.dest_lat, payload.dest_lng)),
@@ -46,70 +49,47 @@ async def create_trip(db: AsyncSession, driver: User, payload: TripCreate) -> Tr
     co2_kg = round(distance_km * 0.145, 2)
     seats = 1 if payload.vehicle_type == "bike" else payload.total_seats
 
-    trip = Trip(
-        driver_id=driver.id,
-        origin_name=payload.origin_name,
-        origin_landmark=payload.origin_landmark,
-        origin_lat=payload.origin_lat,
-        origin_lng=payload.origin_lng,
-        destination_name=payload.destination_name,
-        destination_gate=payload.destination_gate,
-        dest_lat=payload.dest_lat,
-        dest_lng=payload.dest_lng,
-        route_waypoints=[
+    trip_id = str(uuid.uuid4())
+    trip_doc: dict[str, Any] = {
+        "id": trip_id,
+        "driver_id": driver["id"],
+        "origin_name": payload.origin_name,
+        "origin_landmark": payload.origin_landmark,
+        "origin_lat": payload.origin_lat,
+        "origin_lng": payload.origin_lng,
+        "destination_name": payload.destination_name,
+        "destination_gate": payload.destination_gate,
+        "dest_lat": payload.dest_lat,
+        "dest_lng": payload.dest_lng,
+        "route_waypoints": [
             {"name": payload.origin_name, "lat": payload.origin_lat, "lng": payload.origin_lng},
             {"name": payload.destination_name, "lat": payload.dest_lat, "lng": payload.dest_lng},
         ],
-        departure_at=payload.departure_at,
-        total_seats=seats,
-        available_seats=seats,
-        max_detour_km=payload.max_detour_km,
-        pickup_flexibility_min=payload.pickup_flexibility_min,
-        has_ac=payload.has_ac if payload.vehicle_type == "car" else False,
-        vehicle_type=payload.vehicle_type,
-        estimated_distance_km=distance_km,
-        estimated_saving_inr=saving_per_seat,
-        estimated_co2_kg=co2_kg,
-        status=TripStatus.UPCOMING.value,
-    )
-    db.add(trip)
-    await db.commit()
-    await db.refresh(trip)
-    return trip
+        "departure_at": parse_dt(payload.departure_at).isoformat(),
+        "total_seats": seats,
+        "available_seats": seats,
+        "max_detour_km": payload.max_detour_km,
+        "pickup_flexibility_min": payload.pickup_flexibility_min,
+        "has_ac": payload.has_ac if payload.vehicle_type == "car" else False,
+        "vehicle_type": payload.vehicle_type,
+        "estimated_distance_km": distance_km,
+        "estimated_saving_inr": str(saving_per_seat),
+        "estimated_co2_kg": co2_kg,
+        "status": "upcoming",
+        "created_at": utc_now_iso(),
+    }
+    return await store.set_doc("trips", trip_id, trip_doc)
 
 
-async def request_ride(db: AsyncSession, passenger: User, payload: RideRequestCreate) -> RideRequest:
-    """Create a ride request on an available upcoming trip using row-level locking."""
-    stmt = select(Trip).where(Trip.id == payload.trip_id).with_for_update()
-    trip = (await db.execute(stmt)).scalar_one_or_none()
+async def request_ride(
+    store: StoreProtocol,
+    passenger: dict[str, Any],
+    payload: RideRequestCreate,
+) -> dict[str, Any]:
+    """Create a ride request on an available upcoming trip transactionally."""
+    trip = await store.get_doc("trips", payload.trip_id)
     if trip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found")
-    if trip.driver_id == passenger.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot request a seat on your own trip",
-        )
-    if trip.status != TripStatus.UPCOMING.value:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Trip is no longer accepting requests",
-        )
-    if trip.available_seats < 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="No available seats remaining on this trip",
-        )
-
-    existing_stmt = select(RideRequest).where(
-        RideRequest.trip_id == trip.id,
-        RideRequest.passenger_id == passenger.id,
-        RideRequest.status.in_([RequestStatus.REQUESTED.value, RequestStatus.CONFIRMED.value]),
-    )
-    if (await db.execute(existing_stmt)).scalar_one_or_none() is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You already have an active request for this trip",
-        )
 
     eval_result = score_trip_match(
         trip,
@@ -117,261 +97,298 @@ async def request_ride(db: AsyncSession, passenger: User, payload: RideRequestCr
         destination_name=payload.dropoff_name,
         origin_lat=payload.pickup_lat,
         origin_lng=payload.pickup_lng,
-        dest_lat=trip.dest_lat,
-        dest_lng=trip.dest_lng,
-        target_departure_at=trip.departure_at,
-        max_detour_km=max(trip.max_detour_km, 5.0),
+        dest_lat=float(trip.get("dest_lat", 32.1850)),
+        dest_lng=float(trip.get("dest_lng", 76.3950)),
+        target_departure_at=parse_dt(trip["departure_at"]),
+        max_detour_km=max(float(trip.get("max_detour_km", 2.0)), 5.0),
     )
 
-    ride_req = RideRequest(
-        trip_id=trip.id,
-        passenger_id=passenger.id,
-        pickup_name=payload.pickup_name,
-        pickup_lat=payload.pickup_lat,
-        pickup_lng=payload.pickup_lng,
-        dropoff_name=payload.dropoff_name,
-        match_score=eval_result.match_score if eval_result else 88,
-        route_overlap_pct=eval_result.route_overlap_pct if eval_result else 90,
-        time_compatibility_pct=eval_result.time_compatibility_pct if eval_result else 90,
-        detour_km=eval_result.detour_km if eval_result else 1.0,
-        estimated_saving_inr=trip.estimated_saving_inr,
-        status=RequestStatus.REQUESTED.value,
+    req_id = str(uuid.uuid4())
+    req_doc = {
+        "id": req_id,
+        "trip_id": payload.trip_id,
+        "passenger_id": passenger["id"],
+        "pickup_name": payload.pickup_name,
+        "pickup_lat": payload.pickup_lat,
+        "pickup_lng": payload.pickup_lng,
+        "dropoff_name": payload.dropoff_name,
+        "match_score": eval_result.match_score if eval_result else 88,
+        "route_overlap_pct": eval_result.route_overlap_pct if eval_result else 90,
+        "time_compatibility_pct": eval_result.time_compatibility_pct if eval_result else 90,
+        "detour_km": eval_result.detour_km if eval_result else 1.0,
+        "estimated_saving_inr": str(trip.get("estimated_saving_inr", "42.00")),
+        "status": "requested",
+        "reassigned_from_trip_id": None,
+        "created_at": utc_now_iso(),
+    }
+    return await store.create_ride_request_tx(
+        trip_id=payload.trip_id,
+        passenger_id=passenger["id"],
+        request_doc=req_doc,
     )
-    db.add(ride_req)
-    await db.commit()
-    await db.refresh(ride_req)
-    return ride_req
 
 
-async def accept_ride_request(db: AsyncSession, driver: User, request_id: uuid.UUID) -> RideRequest:
+async def accept_ride_request(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+    request_id: str,
+) -> dict[str, Any]:
     """Accept a passenger request and atomically decrement available seats."""
-    req_stmt = select(RideRequest).where(RideRequest.id == request_id).with_for_update()
-    ride_req = (await db.execute(req_stmt)).scalar_one_or_none()
-    if ride_req is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride request not found")
-
-    trip_stmt = select(Trip).where(Trip.id == ride_req.trip_id).with_for_update()
-    trip = (await db.execute(trip_stmt)).scalar_one()
-    if trip.driver_id != driver.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
-    if ride_req.status != RequestStatus.REQUESTED.value:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request is not pending")
-    if trip.available_seats < 1:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Trip is already full")
-
-    trip.available_seats -= 1
-    ride_req.status = RequestStatus.CONFIRMED.value
-    await db.commit()
-    await db.refresh(ride_req)
-    return ride_req
+    return await store.accept_ride_request_tx(request_id=request_id, driver_id=driver["id"])
 
 
-async def decline_ride_request(db: AsyncSession, driver: User, request_id: uuid.UUID) -> RideRequest:
+async def decline_ride_request(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+    request_id: str,
+) -> dict[str, Any]:
     """Decline a pending passenger request."""
-    req_stmt = select(RideRequest).where(RideRequest.id == request_id).with_for_update()
-    ride_req = (await db.execute(req_stmt)).scalar_one_or_none()
-    if ride_req is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride request not found")
-
-    trip = (await db.execute(select(Trip).where(Trip.id == ride_req.trip_id))).scalar_one()
-    if trip.driver_id != driver.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
-    if ride_req.status != RequestStatus.REQUESTED.value:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request is not pending")
-
-    ride_req.status = RequestStatus.DECLINED.value
-    await db.commit()
-    await db.refresh(ride_req)
-    return ride_req
+    return await store.decline_ride_request_tx(request_id=request_id, driver_id=driver["id"])
 
 
-async def complete_trip(db: AsyncSession, driver: User, trip_id: uuid.UUID) -> Trip:
-    """Complete a trip and record cost savings and CO2 avoided for driver & passengers."""
-    stmt = (
-        select(Trip)
-        .options(selectinload(Trip.ride_requests).selectinload(RideRequest.passenger))
-        .where(Trip.id == trip_id)
-        .with_for_update()
-    )
-    trip = (await db.execute(stmt)).scalar_one_or_none()
+async def complete_trip(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+    trip_id: str,
+) -> dict[str, Any]:
+    """Mark a trip completed and credit savings/CO2 impact to driver and confirmed passengers."""
+    trip = await store.get_doc("trips", trip_id)
     if trip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found")
-    if trip.driver_id != driver.id:
+    if trip.get("driver_id") != driver["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
-    if trip.status == TripStatus.CANCELLED.value:
+    if trip.get("status") == "cancelled":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cancelled trip cannot complete")
-    if trip.status == TripStatus.COMPLETED.value:
+    if trip.get("status") == "completed":
         return trip
 
-    trip.status = TripStatus.COMPLETED.value
-    confirmed = [r for r in trip.ride_requests if r.status == RequestStatus.CONFIRMED.value]
+    updated_trip = await store.update_doc("trips", trip_id, {"status": "completed"})
+    reqs = await store.query_eq("ride_requests", "trip_id", trip_id)
+    confirmed = [r for r in reqs if r.get("status") == "confirmed"]
+    now_iso = utc_now_iso()
 
     for req in confirmed:
-        req.status = RequestStatus.COMPLETED.value
-        req.passenger.shared_trips_count += 1
-        db.add(
-            ImpactRecord(
-                user_id=req.passenger_id,
-                trip_id=trip.id,
-                ride_request_id=req.id,
-                amount_saved_inr=req.estimated_saving_inr,
-                co2_avoided_kg=trip.estimated_co2_kg,
-                distance_avoided_km=trip.estimated_distance_km,
-                seats_shared=1,
+        await store.update_doc("ride_requests", req["id"], {"status": "completed"})
+        passenger = await store.get_doc("users", req["passenger_id"])
+        if passenger:
+            await store.update_doc(
+                "users",
+                passenger["id"],
+                {"shared_trips_count": int(passenger.get("shared_trips_count", 0)) + 1},
             )
+        rec_id = str(uuid.uuid4())
+        await store.set_doc(
+            "impact_records",
+            rec_id,
+            {
+                "id": rec_id,
+                "user_id": req["passenger_id"],
+                "trip_id": trip_id,
+                "ride_request_id": req["id"],
+                "amount_saved_inr": str(req.get("estimated_saving_inr", "42.00")),
+                "co2_avoided_kg": float(trip.get("estimated_co2_kg", 2.4)),
+                "distance_avoided_km": float(trip.get("estimated_distance_km", 16.5)),
+                "seats_shared": 1,
+                "recorded_at": now_iso,
+            },
         )
 
     if confirmed:
-        driver.shared_trips_count += 1
-        db.add(
-            ImpactRecord(
-                user_id=driver.id,
-                trip_id=trip.id,
-                amount_saved_inr=trip.estimated_saving_inr * len(confirmed),
-                co2_avoided_kg=round(trip.estimated_co2_kg * len(confirmed), 2),
-                distance_avoided_km=trip.estimated_distance_km,
-                seats_shared=len(confirmed),
-            )
+        await store.update_doc(
+            "users",
+            driver["id"],
+            {"shared_trips_count": int(driver.get("shared_trips_count", 0)) + 1},
+        )
+        driver_saving = Decimal(str(trip.get("estimated_saving_inr", "42.00"))) * len(confirmed)
+        rec_id = str(uuid.uuid4())
+        await store.set_doc(
+            "impact_records",
+            rec_id,
+            {
+                "id": rec_id,
+                "user_id": driver["id"],
+                "trip_id": trip_id,
+                "ride_request_id": None,
+                "amount_saved_inr": str(driver_saving),
+                "co2_avoided_kg": round(float(trip.get("estimated_co2_kg", 2.4)) * len(confirmed), 2),
+                "distance_avoided_km": float(trip.get("estimated_distance_km", 16.5)),
+                "seats_shared": len(confirmed),
+                "recorded_at": now_iso,
+            },
         )
 
-    await db.commit()
-    await db.refresh(trip)
-    return trip
+    return updated_trip
 
 
 def _trip_to_timeline_item(
-    trip: Trip,
+    trip: dict[str, Any],
     *,
+    driver: dict[str, Any],
+    trip_requests: list[dict[str, Any]],
+    users_by_id: dict[str, dict[str, Any]],
     role: str,
-    user_request: RideRequest | None = None,
+    user_request: dict[str, Any] | None = None,
 ) -> TripTimelineItem:
-    passengers = [
-        PassengerChip(
-            id=req.passenger.id,
-            full_name=req.passenger.full_name,
-            initials=req.passenger.initials,
-            status=req.status,
-        )
-        for req in trip.ride_requests
-        if req.status in (
-            RequestStatus.CONFIRMED.value,
-            RequestStatus.REQUESTED.value,
-            RequestStatus.COMPLETED.value,
-        )
-    ]
+    passengers: list[PassengerChip] = []
+    for req in trip_requests:
+        if req.get("status") not in ("confirmed", "requested", "completed"):
+            continue
+        p = users_by_id.get(req["passenger_id"])
+        if p:
+            passengers.append(
+                PassengerChip(
+                    id=p["id"],
+                    full_name=p["full_name"],
+                    initials=p["initials"],
+                    status=req["status"],
+                )
+            )
+
     return TripTimelineItem(
-        id=trip.id,
+        id=trip["id"],
         role=role,
-        driver=_build_driver_summary(trip.driver),
-        origin_name=trip.origin_name,
-        origin_landmark=trip.origin_landmark,
-        destination_name=trip.destination_name,
-        destination_gate=trip.destination_gate,
-        departure_at=trip.departure_at,
-        total_seats=trip.total_seats,
-        available_seats=trip.available_seats,
-        vehicle_type=trip.vehicle_type,
-        has_ac=trip.has_ac,
-        status=trip.status,
-        request_id=user_request.id if user_request else None,
-        request_status=user_request.status if user_request else None,
-        match_score=user_request.match_score if user_request else None,
-        estimated_saving_inr=user_request.estimated_saving_inr if user_request else trip.estimated_saving_inr,
-        estimated_co2_kg=trip.estimated_co2_kg,
+        driver=build_driver_summary(driver),
+        origin_name=trip["origin_name"],
+        origin_landmark=trip.get("origin_landmark", ""),
+        destination_name=trip["destination_name"],
+        destination_gate=trip.get("destination_gate", "Main Gate"),
+        departure_at=parse_dt(trip["departure_at"]),
+        total_seats=int(trip["total_seats"]),
+        available_seats=int(trip["available_seats"]),
+        vehicle_type=trip.get("vehicle_type", "car"),
+        has_ac=bool(trip.get("has_ac", True)),
+        status=trip["status"],
+        request_id=user_request["id"] if user_request else None,
+        request_status=user_request["status"] if user_request else None,
+        match_score=user_request.get("match_score") if user_request else None,
+        estimated_saving_inr=Decimal(
+            str(
+                user_request.get("estimated_saving_inr")
+                if user_request
+                else trip.get("estimated_saving_inr", "42.00")
+            )
+        ),
+        estimated_co2_kg=float(trip.get("estimated_co2_kg", 2.4)),
         passengers=passengers,
     )
 
 
-async def list_my_trips(db: AsyncSession, user: User) -> TripsListResponse:
+async def list_my_trips(store: StoreProtocol, user: dict[str, Any]) -> TripsListResponse:
     """Fetch upcoming, active, completed, and cancelled trips for a student."""
-    driver_stmt = (
-        select(Trip)
-        .options(selectinload(Trip.ride_requests).selectinload(RideRequest.passenger))
-        .where(Trip.driver_id == user.id)
-        .order_by(Trip.departure_at.desc())
-    )
-    driver_trips = (await db.execute(driver_stmt)).scalars().all()
+    all_trips = {t["id"]: t for t in await store.list_all("trips")}
+    all_users = {u["id"]: u for u in await store.list_all("users")}
+    all_reqs = await store.list_all("ride_requests")
 
-    req_stmt = (
-        select(RideRequest)
-        .options(
-            selectinload(RideRequest.trip)
-            .selectinload(Trip.ride_requests)
-            .selectinload(RideRequest.passenger)
-        )
-        .where(RideRequest.passenger_id == user.id)
-        .order_by(RideRequest.created_at.desc())
+    reqs_by_trip: dict[str, list[dict[str, Any]]] = {}
+    for req in all_reqs:
+        reqs_by_trip.setdefault(req["trip_id"], []).append(req)
+
+    driver_trips = sorted(
+        [t for t in all_trips.values() if t.get("driver_id") == user["id"]],
+        key=lambda t: parse_dt(t["departure_at"]),
+        reverse=True,
     )
-    passenger_reqs = (await db.execute(req_stmt)).scalars().all()
+    passenger_reqs = sorted(
+        [r for r in all_reqs if r.get("passenger_id") == user["id"]],
+        key=lambda r: parse_dt(r["created_at"]),
+        reverse=True,
+    )
 
     items: list[TripTimelineItem] = []
-    seen_trip_ids: set[uuid.UUID] = set()
+    seen_trip_ids: set[str] = set()
 
     for trip in driver_trips:
-        seen_trip_ids.add(trip.id)
-        items.append(_trip_to_timeline_item(trip, role="driver"))
+        seen_trip_ids.add(trip["id"])
+        driver = all_users.get(trip["driver_id"], user)
+        items.append(
+            _trip_to_timeline_item(
+                trip,
+                driver=driver,
+                trip_requests=reqs_by_trip.get(trip["id"], []),
+                users_by_id=all_users,
+                role="driver",
+            )
+        )
 
     for req in passenger_reqs:
-        if req.trip_id in seen_trip_ids:
+        trip_id = req["trip_id"]
+        if trip_id in seen_trip_ids or req.get("status") == "reassigned":
             continue
-        if req.status == RequestStatus.REASSIGNED.value:
+        trip = all_trips.get(trip_id)
+        if trip is None:
             continue
-        items.append(_trip_to_timeline_item(req.trip, role="passenger", user_request=req))
-
-    upcoming = [i for i in items if i.status == TripStatus.UPCOMING.value]
-    active = [i for i in items if i.status == TripStatus.ACTIVE.value]
-    completed = [i for i in items if i.status == TripStatus.COMPLETED.value]
-    cancelled = [i for i in items if i.status == TripStatus.CANCELLED.value]
+        driver = all_users.get(trip["driver_id"])
+        if driver is None:
+            continue
+        items.append(
+            _trip_to_timeline_item(
+                trip,
+                driver=driver,
+                trip_requests=reqs_by_trip.get(trip_id, []),
+                users_by_id=all_users,
+                role="passenger",
+                user_request=req,
+            )
+        )
 
     return TripsListResponse(
-        upcoming=upcoming,
-        active=active,
-        completed=completed,
-        cancelled=cancelled,
+        upcoming=[i for i in items if i.status == "upcoming"],
+        active=[i for i in items if i.status == "active"],
+        completed=[i for i in items if i.status == "completed"],
+        cancelled=[i for i in items if i.status == "cancelled"],
     )
 
 
-async def list_incoming_requests(db: AsyncSession, driver: User) -> IncomingRequestsResponse:
+async def list_incoming_requests(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+) -> IncomingRequestsResponse:
     """Fetch offered trips driven by the user and their incoming passenger requests."""
-    stmt = (
-        select(Trip)
-        .options(selectinload(Trip.ride_requests).selectinload(RideRequest.passenger))
-        .where(
-            Trip.driver_id == driver.id,
-            Trip.status.in_([TripStatus.UPCOMING.value, TripStatus.ACTIVE.value]),
-        )
-        .order_by(Trip.departure_at.asc())
-    )
-    trips = (await db.execute(stmt)).scalars().all()
+    all_users = {u["id"]: u for u in await store.list_all("users")}
+    driver_trips = [
+        t
+        for t in await store.query_eq("trips", "driver_id", driver["id"])
+        if t.get("status") in ("upcoming", "active")
+    ]
+    driver_trips.sort(key=lambda t: parse_dt(t["departure_at"]))
 
-    offered_rides = [_trip_to_timeline_item(t, role="driver") for t in trips]
+    offered_rides: list[TripTimelineItem] = []
     requests: list[IncomingRideRequestItem] = []
 
-    for trip in trips:
-        for req in trip.ride_requests:
-            if req.status not in (
-                RequestStatus.REQUESTED.value,
-                RequestStatus.CONFIRMED.value,
-                RequestStatus.DECLINED.value,
-            ):
+    for trip in driver_trips:
+        trip_reqs = await store.query_eq("ride_requests", "trip_id", trip["id"])
+        offered_rides.append(
+            _trip_to_timeline_item(
+                trip,
+                driver=driver,
+                trip_requests=trip_reqs,
+                users_by_id=all_users,
+                role="driver",
+            )
+        )
+        for req in trip_reqs:
+            if req.get("status") not in ("requested", "confirmed", "declined"):
+                continue
+            passenger = all_users.get(req["passenger_id"])
+            if passenger is None:
                 continue
             requests.append(
                 IncomingRideRequestItem(
-                    id=req.id,
-                    trip_id=trip.id,
-                    requester_name=req.passenger.full_name,
-                    requester_initials=req.passenger.initials,
-                    requester_tone=req.passenger.avatar_tone,
-                    campus_name=req.passenger.campus_name,
-                    shared_trips_count=req.passenger.shared_trips_count,
-                    pickup_name=req.pickup_name,
-                    detour_km=req.detour_km,
-                    route_overlap_pct=req.route_overlap_pct,
-                    match_score=req.match_score,
+                    id=req["id"],
+                    trip_id=trip["id"],
+                    requester_name=passenger["full_name"],
+                    requester_initials=passenger["initials"],
+                    requester_tone=passenger.get("avatar_tone", "green"),
+                    campus_name=passenger["campus_name"],
+                    shared_trips_count=int(passenger.get("shared_trips_count", 0)),
+                    pickup_name=req["pickup_name"],
+                    detour_km=float(req.get("detour_km", 1.0)),
+                    route_overlap_pct=int(req.get("route_overlap_pct", 90)),
+                    match_score=int(req.get("match_score", 90)),
                     seats_requested=1,
-                    status=req.status,
-                    estimated_saving_inr=req.estimated_saving_inr,
-                    created_at=req.created_at,
+                    status=req["status"],
+                    estimated_saving_inr=Decimal(str(req.get("estimated_saving_inr", "42.00"))),
+                    created_at=parse_dt(req["created_at"]),
                 )
             )
 

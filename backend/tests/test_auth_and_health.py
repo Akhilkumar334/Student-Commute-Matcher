@@ -8,7 +8,7 @@ from httpx import AsyncClient
 async def test_healthcheck(client: AsyncClient) -> None:
     resp = await client.get("/api/v1/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "database": "connected"}
+    assert resp.json() == {"status": "ok", "database": "firestore"}
 
 
 @pytest.mark.asyncio
