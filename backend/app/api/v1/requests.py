@@ -33,7 +33,7 @@ async def get_incoming_requests(
         request,
         response,
         data,
-        cache_control="private, max-age=20, stale-while-revalidate=90",
+        cache_control="no-store",
     )
 
 

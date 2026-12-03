@@ -137,3 +137,161 @@ async def test_rebalance_accept_and_impact_endpoints(client: AsyncClient) -> Non
     incoming = incoming_resp.json()
     assert len(incoming["offered_rides"]) >= 1
     assert len(incoming["requests"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_complete_booking_acceptance_and_my_trips_workflow(client: AsyncClient) -> None:
+    user_a_headers = {"Authorization": "Bearer dev:google:driver.e2e@rbu.ac.in"}
+    user_b_headers = {"Authorization": "Bearer dev:google:passenger.e2e@rbu.ac.in"}
+
+    # Provision User A (driver) & User B (passenger) with full contact details & vehicle
+    ua_session = await client.post("/api/v1/auth/session", headers=user_a_headers, json={"full_name": "Rohan Verma"})
+    assert ua_session.status_code == 200
+    user_a_id = ua_session.json()["id"]
+
+    ub_session = await client.post("/api/v1/auth/session", headers=user_b_headers, json={"full_name": "Priya Nair"})
+    assert ub_session.status_code == 200
+
+    await client.patch(
+        "/api/v1/users/me",
+        headers=user_a_headers,
+        json={"phone": "+919816000111", "email": "driver.e2e@rbu.ac.in"},
+    )
+    await client.patch(
+        "/api/v1/users/me",
+        headers=user_b_headers,
+        json={"phone": "+919816000222", "email": "passenger.e2e@rbu.ac.in"},
+    )
+
+    # Add vehicle for User A, verify User A as student & driver, and fund wallet
+    veh_resp = await client.post(
+        "/api/v1/users/me/vehicles",
+        headers=user_a_headers,
+        json={
+            "vehicle_type": "car",
+            "label": "Maruti Swift Dzire",
+            "registration_number": "HP37D1234",
+            "total_passenger_capacity": 3,
+            "has_ac": True,
+            "is_default": True,
+        },
+    )
+    assert veh_resp.status_code == 201
+    await client.post(
+        f"/api/v1/admin/users/{user_a_id}/verify-student",
+        headers=ADITYA_HEADERS,
+        json={"decision": "verified"},
+    )
+    await client.post(
+        f"/api/v1/admin/users/{user_a_id}/verify-driver",
+        headers=ADITYA_HEADERS,
+        json={"decision": "verified"},
+    )
+    await client.post(
+        "/api/v1/wallet/topup",
+        headers=user_a_headers,
+        json={"amount_inr": 300, "payment_method": "upi"},
+    )
+
+    # 1. User A offers a ride (even at a non-08:00 departure time tomorrow)
+    departure = (datetime.now(UTC) + timedelta(days=1, hours=6)).isoformat()
+    trip_resp = await client.post(
+        "/api/v1/trips",
+        headers=user_a_headers,
+        json={
+            "origin_name": "Palampur",
+            "origin_landmark": "Neugal Café",
+            "destination_name": "RBU Campus",
+            "destination_gate": "Main Gate",
+            "departure_at": departure,
+            "vehicle_type": "car",
+            "total_seats": 3,
+            "max_detour_km": 3.0,
+            "pickup_flexibility_min": 15,
+            "has_ac": True,
+        },
+    )
+    assert trip_resp.status_code == 201
+    trip_id = trip_resp.json()["id"]
+
+    # 2. User B searches for available rides without manual refresh / exact time match
+    search_resp = await client.get(
+        "/api/v1/matches/search",
+        params={"origin": "Palampur", "destination": "RBU Campus", "max_detour_km": 5.0},
+        headers=user_b_headers,
+    )
+    assert search_resp.status_code == 200
+    assert search_resp.headers.get("cache-control") == "no-store"
+    matches = search_resp.json()
+    matched_trip = next((m for m in matches if m["trip_id"] == trip_id), None)
+    assert matched_trip is not None
+    assert matched_trip["driver"]["full_name"] == "Rohan Verma"
+    assert matched_trip["driver"]["phone"] == "+919816000111"
+    assert matched_trip["driver"]["vehicle_label"] == "Maruti Swift Dzire"
+
+    # 3. User B books User A's ride
+    book_resp = await client.post(
+        "/api/v1/ride-requests",
+        headers=user_b_headers,
+        json={
+            "trip_id": trip_id,
+            "pickup_name": "Palampur",
+            "dropoff_name": "RBU Campus",
+            "seats_requested": 1,
+        },
+    )
+    assert book_resp.status_code == 201
+    req_id = book_resp.json()["id"]
+
+    # 4. User A receives the booking request with User B's contact details
+    inc_resp = await client.get("/api/v1/ride-requests/incoming", headers=user_a_headers)
+    assert inc_resp.status_code == 200
+    assert inc_resp.headers.get("cache-control") == "no-store"
+    inc_req = next((r for r in inc_resp.json()["requests"] if r["id"] == req_id), None)
+    assert inc_req is not None
+    assert inc_req["status"] == "requested"
+    assert inc_req["requester_name"] == "Priya Nair"
+    assert inc_req["requester_phone"] == "+919816000222"
+    assert inc_req["requester_email"] == "passenger.e2e@rbu.ac.in"
+
+    # 5. User A accepts the request
+    acc_resp = await client.post(f"/api/v1/ride-requests/{req_id}/accept", headers=user_a_headers)
+    assert acc_resp.status_code == 200
+    assert acc_resp.json()["status"] == "confirmed"
+
+    # 6 & 7. Accepted trip appears in User B's My Trips with User A's contact & vehicle info
+    ub_trips_resp = await client.get("/api/v1/trips/my", headers=user_b_headers)
+    assert ub_trips_resp.status_code == 200
+    assert ub_trips_resp.headers.get("cache-control") == "no-store"
+    ub_upcoming = ub_trips_resp.json()["upcoming"]
+    ub_trip = next((t for t in ub_upcoming if t["id"] == trip_id), None)
+    assert ub_trip is not None
+    assert ub_trip["role"] == "passenger"
+    assert ub_trip["request_status"] == "confirmed"
+    assert ub_trip["driver"]["full_name"] == "Rohan Verma"
+    assert ub_trip["driver"]["phone"] == "+919816000111"
+    assert ub_trip["driver"]["email"] == "driver.e2e@rbu.ac.in"
+    assert ub_trip["driver"]["is_verified"] is True
+    assert ub_trip["driver"]["vehicle_label"] == "Maruti Swift Dzire"
+    assert ub_trip["driver"]["vehicle_registration"] == "HP37D1234"
+
+    # 8. User A can view User B's contact details & booking status in My Trips
+    ua_trips_resp = await client.get("/api/v1/trips/my", headers=user_a_headers)
+    assert ua_trips_resp.status_code == 200
+    ua_trip = next((t for t in ua_trips_resp.json()["upcoming"] if t["id"] == trip_id), None)
+    assert ua_trip is not None
+    assert len(ua_trip["passengers"]) == 1
+    assert ua_trip["passengers"][0]["full_name"] == "Priya Nair"
+    assert ua_trip["passengers"][0]["phone"] == "+919816000222"
+    assert ua_trip["passengers"][0]["email"] == "passenger.e2e@rbu.ac.in"
+    assert ua_trip["passengers"][0]["status"] == "confirmed"
+
+    # 9. Complete the trip -> both users see completed status
+    comp_resp = await client.post(f"/api/v1/trips/{trip_id}/complete", headers=user_a_headers)
+    assert comp_resp.status_code == 200
+    assert comp_resp.json()["status"] == "completed"
+
+    ub_after_comp = await client.get("/api/v1/trips/my", headers=user_b_headers)
+    assert any(t["id"] == trip_id and t["status"] == "completed" for t in ub_after_comp.json()["completed"])
+    ua_after_comp = await client.get("/api/v1/trips/my", headers=user_a_headers)
+    assert any(t["id"] == trip_id and t["status"] == "completed" for t in ua_after_comp.json()["completed"])

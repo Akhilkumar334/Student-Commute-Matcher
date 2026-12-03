@@ -110,7 +110,15 @@ export default function DriverBookingModal({
             {/* Driver Identity Header */}
             <div className="booking-driver-head">
               <div className={`pv-avatar ${match.driver.avatar_tone}`}>
-                {profile?.initials ?? match.driver.initials}
+                {match.driver.profile_picture ? (
+                  <img
+                    src={match.driver.profile_picture}
+                    alt={profile?.full_name ?? match.driver.full_name}
+                    style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }}
+                  />
+                ) : (
+                  profile?.initials ?? match.driver.initials
+                )}
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="pv-name-row">

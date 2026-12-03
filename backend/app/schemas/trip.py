@@ -23,6 +23,15 @@ class DriverSummary(BaseModel):
     campus_name: str
     is_verified: bool
     avatar_tone: str
+    profile_picture: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    driver_verification_status: str = "unverified"
+    student_verification_status: str = "unverified"
+    vehicle_label: str | None = None
+    vehicle_registration: str | None = None
+    vehicle_type: str | None = None
+    has_ac: bool | None = None
     shared_trips_count: int
 
 
@@ -77,6 +86,11 @@ class PassengerChip(BaseModel):
     full_name: str
     initials: str
     status: str
+    email: str | None = None
+    phone: str | None = None
+    profile_picture: str | None = None
+    seats_requested: int = 1
+    pickup_name: str | None = None
 
 
 class RideRequestCreate(BaseModel):
@@ -131,6 +145,10 @@ class TripTimelineItem(BaseModel):
     status: str
     request_id: str | None = None
     request_status: str | None = None
+    pickup_name: str | None = None
+    dropoff_name: str | None = None
+    seats_requested: int = 1
+    total_fare_inr: Decimal | None = None
     has_feedback: bool = False
     match_score: int | None = None
     estimated_saving_inr: Decimal
@@ -151,6 +169,9 @@ class IncomingRideRequestItem(BaseModel):
     requester_name: str
     requester_initials: str
     requester_tone: str
+    requester_profile_picture: str | None = None
+    requester_email: str | None = None
+    requester_phone: str | None = None
     campus_name: str
     shared_trips_count: int
     pickup_name: str

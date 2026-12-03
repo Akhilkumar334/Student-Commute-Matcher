@@ -80,6 +80,7 @@ class UserOut(BaseModel):
     is_verified: bool
     auth_provider: str
     avatar_tone: str
+    profile_picture: str | None = None
     shared_trips_count: int
     department: str | None = None
     academic_year: str | None = None

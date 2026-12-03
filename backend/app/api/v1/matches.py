@@ -64,5 +64,5 @@ async def search_commute_matches(
         request,
         response,
         matches,
-        cache_control="private, max-age=20, stale-while-revalidate=90",
+        cache_control="no-store",
     )

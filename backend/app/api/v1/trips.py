@@ -76,7 +76,7 @@ async def get_my_trips(
         request,
         response,
         data,
-        cache_control="private, max-age=30, stale-while-revalidate=120",
+        cache_control="no-store",
     )
 
 

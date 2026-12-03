@@ -544,7 +544,8 @@ class FirestoreStore:
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Bookings are currently paused for this trip",
                     )
-                if int(trip.get("available_seats", 0)) < 1:
+                seats_req = max(1, int(request_doc.get("seats_requested", 1)))
+                if int(trip.get("available_seats", 0)) < seats_req:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="No available seats remaining on this trip",
@@ -654,13 +655,14 @@ class FirestoreStore:
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="Request is not pending",
                     )
+                seats_req = max(1, int(req.get("seats_requested", 1)))
                 seats = int(trip.get("available_seats", 0))
-                if seats < 1:
+                if seats < seats_req:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Trip is already full",
                     )
-                transaction.update(trip_ref, {"available_seats": seats - 1})
+                transaction.update(trip_ref, {"available_seats": seats - seats_req})
                 transaction.update(req_ref, {"status": "confirmed"})
                 req["status"] = "confirmed"
                 req["id"] = req_snap.id
@@ -764,9 +766,10 @@ class FirestoreStore:
                         detail="Request cannot be declined in its current state",
                     )
                 if prev_status == "confirmed":
+                    seats_req = max(1, int(req.get("seats_requested", 1)))
                     seats = int(trip.get("available_seats", 0))
-                    total = int(trip.get("total_seats", seats + 1))
-                    transaction.update(trip_ref, {"available_seats": min(total, seats + 1)})
+                    total = int(trip.get("total_seats", seats + seats_req))
+                    transaction.update(trip_ref, {"available_seats": min(total, seats + seats_req)})
                 expires_at = ttl_expires_at()
                 transaction.update(req_ref, {"status": "declined", "expires_at": expires_at})
                 req["status"] = "declined"
@@ -811,9 +814,10 @@ class FirestoreStore:
                         detail="Only declined or confirmed requests can move back to pending",
                     )
                 if prev_status == "confirmed":
+                    seats_req = max(1, int(req.get("seats_requested", 1)))
                     seats = int(trip.get("available_seats", 0))
-                    total = int(trip.get("total_seats", seats + 1))
-                    transaction.update(trip_ref, {"available_seats": min(total, seats + 1)})
+                    total = int(trip.get("total_seats", seats + seats_req))
+                    transaction.update(trip_ref, {"available_seats": min(total, seats + seats_req)})
                 transaction.update(req_ref, {"status": "requested", "expires_at": None})
                 req["status"] = "requested"
                 req["id"] = req_snap.id
@@ -858,9 +862,10 @@ class FirestoreStore:
                     trip_snap = trip_ref.get(transaction=transaction)
                     if trip_snap.exists:
                         trip = trip_snap.to_dict() or {}
+                        seats_req = max(1, int(req.get("seats_requested", 1)))
                         seats = int(trip.get("available_seats", 0))
-                        total = int(trip.get("total_seats", seats + 1))
-                        transaction.update(trip_ref, {"available_seats": min(total, seats + 1)})
+                        total = int(trip.get("total_seats", seats + seats_req))
+                        transaction.update(trip_ref, {"available_seats": min(total, seats + seats_req)})
                 transaction.update(
                     req_ref, {"status": "cancelled", "expires_at": ttl_expires_at()}
                 )
@@ -1209,7 +1214,8 @@ class MemoryStore:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Bookings are currently paused for this trip",
                 )
-            if int(trip.get("available_seats", 0)) < 1:
+            seats_req = max(1, int(request_doc.get("seats_requested", 1)))
+            if int(trip.get("available_seats", 0)) < seats_req:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="No available seats remaining on this trip",
@@ -1248,9 +1254,10 @@ class MemoryStore:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
             if req.get("status") != "requested":
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request is not pending")
-            if int(trip.get("available_seats", 0)) < 1:
+            seats_req = max(1, int(req.get("seats_requested", 1)))
+            if int(trip.get("available_seats", 0)) < seats_req:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Trip is already full")
-            trip["available_seats"] = int(trip["available_seats"]) - 1
+            trip["available_seats"] = int(trip["available_seats"]) - seats_req
             req["status"] = "confirmed"
             return copy.deepcopy(req)
 
@@ -1274,9 +1281,10 @@ class MemoryStore:
                     detail="Request cannot be declined in its current state",
                 )
             if prev_status == "confirmed":
+                seats_req = max(1, int(req.get("seats_requested", 1)))
                 seats = int(trip.get("available_seats", 0))
-                total = int(trip.get("total_seats", seats + 1))
-                trip["available_seats"] = min(total, seats + 1)
+                total = int(trip.get("total_seats", seats + seats_req))
+                trip["available_seats"] = min(total, seats + seats_req)
             req["status"] = "declined"
             req["expires_at"] = ttl_expires_at()
             return copy.deepcopy(req)
@@ -1301,9 +1309,10 @@ class MemoryStore:
                     detail="Only declined or confirmed requests can move back to pending",
                 )
             if prev_status == "confirmed":
+                seats_req = max(1, int(req.get("seats_requested", 1)))
                 seats = int(trip.get("available_seats", 0))
-                total = int(trip.get("total_seats", seats + 1))
-                trip["available_seats"] = min(total, seats + 1)
+                total = int(trip.get("total_seats", seats + seats_req))
+                trip["available_seats"] = min(total, seats + seats_req)
             req["status"] = "requested"
             req["expires_at"] = None
             return copy.deepcopy(req)
@@ -1329,9 +1338,10 @@ class MemoryStore:
             if prev_status == "confirmed":
                 trip = self._data.get("trips", {}).get(req["trip_id"])
                 if trip is not None:
+                    seats_req = max(1, int(req.get("seats_requested", 1)))
                     seats = int(trip.get("available_seats", 0))
-                    total = int(trip.get("total_seats", seats + 1))
-                    trip["available_seats"] = min(total, seats + 1)
+                    total = int(trip.get("total_seats", seats + seats_req))
+                    trip["available_seats"] = min(total, seats + seats_req)
             req["status"] = "cancelled"
             req["expires_at"] = ttl_expires_at()
             return copy.deepcopy(req)

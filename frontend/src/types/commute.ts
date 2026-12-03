@@ -24,6 +24,9 @@ export interface RideRequest {
   requesterName: string;
   requesterInitials: string;
   requesterTone: AvatarTone;
+  requesterProfilePicture?: string | null;
+  requesterEmail?: string | null;
+  requesterPhone?: string | null;
   department: string;
   sharedTripsCount: number;
   pickupPoint: string;
