@@ -1,3 +1,4 @@
+import { getAnalytics, isSupported as isAnalyticsSupported } from "firebase/analytics";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import {
   getAuth,
@@ -39,6 +40,11 @@ function getFirebaseAuth(): Auth | null {
   if (!isFirebaseConfigured) return null;
   if (!appInstance) {
     appInstance = initializeApp(firebaseConfig);
+    if (typeof window !== "undefined" && firebaseConfig.measurementId) {
+      void isAnalyticsSupported().then((ok) => {
+        if (ok && appInstance) getAnalytics(appInstance);
+      });
+    }
   }
   if (!authInstance) {
     authInstance = getAuth(appInstance);

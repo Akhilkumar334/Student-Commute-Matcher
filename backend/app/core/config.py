@@ -1,4 +1,4 @@
-"""Application configuration loaded from environment variables."""
+"""Application configuration loaded from .env and .env.local files."""
 
 import json
 from functools import lru_cache
@@ -7,15 +7,20 @@ from pathlib import Path
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
-BACKEND_ENV = Path(__file__).resolve().parents[2] / ".env"
+ROOT_DIR = Path(__file__).resolve().parents[3]
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
     """Runtime settings for FastAPI, Firebase Auth, and Cloud Firestore."""
 
     model_config = SettingsConfigDict(
-        env_file=(str(ROOT_ENV), str(BACKEND_ENV)),
+        env_file=(
+            str(ROOT_DIR / ".env"),
+            str(ROOT_DIR / ".env.local"),
+            str(BACKEND_DIR / ".env"),
+            str(BACKEND_DIR / ".env.local"),
+        ),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -25,12 +30,18 @@ class Settings(BaseSettings):
     AUTH_DEV_MODE: bool = False
     FIREBASE_PROJECT_ID: str = ""
     FIREBASE_CREDENTIALS_JSON: str = ""
+    FIREBASE_SERVICE_ACCOUNT_KEY: str = ""
     CORS_ORIGINS: list[str] = [
         "http://localhost:8443",
         "http://127.0.0.1:8443",
         "http://localhost:5173",
     ]
     VERCEL: str = ""
+
+    @property
+    def service_account_raw(self) -> str:
+        """Return whichever Firebase service-account env variable is populated."""
+        return (self.FIREBASE_CREDENTIALS_JSON or self.FIREBASE_SERVICE_ACCOUNT_KEY).strip()
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

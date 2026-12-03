@@ -38,7 +38,7 @@ def ensure_firebase_app() -> None:
 
     settings = get_settings()
     cred = None
-    raw_cred = settings.FIREBASE_CREDENTIALS_JSON.strip()
+    raw_cred = settings.service_account_raw
     if raw_cred:
         if raw_cred.startswith("{"):
             cred = credentials.Certificate(json.loads(raw_cred))
