@@ -2,9 +2,10 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 
+from app.core.cache import apply_http_cache
 from app.core.firebase import verify_firebase_token
 from app.core.store import StoreProtocol, get_store
 from app.schemas.user import AuthSessionRequest, UserOut
@@ -34,6 +35,15 @@ async def sync_session(
 
 
 @router.get("/me", response_model=UserOut)
-async def get_me(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+async def get_me(
+    request: Request,
+    response: Response,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> Any:
     """Return the authenticated student's profile, commute preferences, and vehicles."""
-    return current_user
+    return apply_http_cache(
+        request,
+        response,
+        current_user,
+        cache_control="private, max-age=120, stale-while-revalidate=600",
+    )

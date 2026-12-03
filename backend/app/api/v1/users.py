@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 
 from app.api.v1.feedback import list_driver_feedback_items
+from app.core.cache import apply_http_cache
 from app.core.store import StoreProtocol, get_store
 from app.schemas.feedback import DriverProfileOut
 from app.schemas.user import (
@@ -18,7 +19,7 @@ from app.schemas.user import (
     VehicleCreate,
     VehicleOut,
 )
-from app.services.auth_service import compute_initials, get_current_user
+from app.services.auth_service import apply_effective_role, compute_initials, get_current_user
 from app.services.upload_service import save_verification_upload
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -59,31 +60,37 @@ async def update_my_profile(
         updates["academic_year"] = payload.academic_year.strip() or None
     if payload.bio is not None:
         updates["bio"] = payload.bio.strip() or None
-    if payload.profession is not None:
-        updates["profession"] = payload.profession
     if payload.fcm_token is not None:
         updates["fcm_token"] = payload.fcm_token
 
     if not updates:
-        return current_user
-    return await store.update_doc("users", current_user["id"], updates)
+        return apply_effective_role(current_user)
+    updated = await store.update_doc("users", current_user["id"], updates)
+    return apply_effective_role(updated)
 
 
 @router.post("/me/student-verification", response_model=UserOut)
 async def submit_student_verification(
     student_id_number: str = Form(..., min_length=2, max_length=64),
-    id_card_image: UploadFile = File(...),
+    id_card_image: UploadFile | None = File(None),
     current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
-    """Upload college ID card image locally and mark student verification as pending."""
-    saved_path = await save_verification_upload(
-        id_card_image,
-        subdir="student_ids",
-        user_id=current_user["id"],
-        prefix="student_id",
-    )
-    return await store.update_doc(
+    """Upload college ID card image and mark student verification as pending."""
+    saved_path = current_user.get("student_id_image_path")
+    if id_card_image is not None and id_card_image.filename:
+        saved_path = await save_verification_upload(
+            id_card_image,
+            subdir="student_ids",
+            user_id=current_user["id"],
+            prefix="student_id",
+        )
+    if not saved_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload an image of your college ID card.",
+        )
+    updated = await store.update_doc(
         "users",
         current_user["id"],
         {
@@ -93,6 +100,7 @@ async def submit_student_verification(
             "student_rejection_reason": None,
         },
     )
+    return apply_effective_role(updated)
 
 
 @router.post("/me/driver-verification", response_model=UserOut)
@@ -103,25 +111,28 @@ async def submit_driver_verification(
     registration_number: str = Form(..., min_length=3, max_length=40),
     total_passenger_capacity: int = Form(3),
     has_ac: bool = Form(True),
-    profession: str | None = Form(None),
-    license_image: UploadFile = File(...),
+    license_image: UploadFile | None = File(None),
     rc_image: UploadFile | None = File(None),
     current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
-    """Upload driving licence & vehicle RC locally, register vehicle, and set driver verification pending."""
+    """Upload driving licence & vehicle RC, upsert vehicle, and set driver verification pending."""
     if vehicle_type not in {"car", "bike"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="vehicle_type must be 'car' or 'bike'")
-    if profession is not None:
-        if profession not in {"student", "faculty", "local_driver", "driver"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid profession")
 
-    license_path = await save_verification_upload(
-        license_image,
-        subdir="driver_docs",
-        user_id=current_user["id"],
-        prefix="license",
-    )
+    license_path = current_user.get("driver_license_image_path")
+    if license_image is not None and license_image.filename:
+        license_path = await save_verification_upload(
+            license_image,
+            subdir="driver_docs",
+            user_id=current_user["id"],
+            prefix="license",
+        )
+    if not license_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload your driving licence document.",
+        )
     rc_path: str | None = current_user.get("vehicle_rc_image_path")
     if rc_image is not None and rc_image.filename:
         rc_path = await save_verification_upload(
@@ -131,46 +142,53 @@ async def submit_driver_verification(
             prefix="rc",
         )
 
+    reg_norm = registration_number.strip().upper()
     vehicles = list(current_user.get("vehicles", []))
     for v in vehicles:
         v["is_default"] = False
 
     cap = 1 if vehicle_type == "bike" else max(1, min(6, total_passenger_capacity))
-    vehicles.append(
-        {
-            "id": str(uuid.uuid4()),
-            "vehicle_type": vehicle_type,
-            "label": vehicle_label.strip(),
-            "registration_number": registration_number.strip().upper(),
-            "total_passenger_capacity": cap,
-            "has_ac": has_ac if vehicle_type == "car" else False,
-            "is_default": True,
-        }
+    existing_idx = next(
+        (i for i, v in enumerate(vehicles) if str(v.get("registration_number", "")).upper() == reg_norm),
+        None,
     )
-
-    update_payload: dict[str, Any] = {
-        "vehicles": vehicles,
-        "driving_license_number": driving_license_number.strip().upper(),
-        "driver_license_image_path": license_path,
-        "vehicle_rc_image_path": rc_path,
-        "driver_verification_status": "pending",
-        "driver_rejection_reason": None,
+    vehicle_entry = {
+        "id": vehicles[existing_idx]["id"] if existing_idx is not None else str(uuid.uuid4()),
+        "vehicle_type": vehicle_type,
+        "label": vehicle_label.strip(),
+        "registration_number": reg_norm,
+        "total_passenger_capacity": cap,
+        "has_ac": has_ac if vehicle_type == "car" else False,
+        "is_default": True,
     }
-    if profession is not None:
-        update_payload["profession"] = profession
+    if existing_idx is not None:
+        vehicles[existing_idx] = vehicle_entry
+    else:
+        vehicles.append(vehicle_entry)
 
-    return await store.update_doc(
+    updated = await store.update_doc(
         "users",
         current_user["id"],
-        update_payload,
+        {
+            "vehicles": vehicles,
+            "driving_license_number": driving_license_number.strip().upper(),
+            "driver_license_image_path": license_path,
+            "vehicle_rc_image_path": rc_path,
+            "driver_verification_status": "pending",
+            "driver_rejection_reason": None,
+        },
     )
+    return apply_effective_role(updated)
 
 
 @router.get("/{user_id}/driver-profile", response_model=DriverProfileOut)
 async def get_driver_profile(
     user_id: str,
+    request: Request,
+    response: Response,
+    _current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
-) -> DriverProfileOut:
+) -> Any:
     """Return a driver's public verification status, ratings, and passenger feedback."""
     driver = await store.get_doc("users", user_id)
     if driver is None:
@@ -178,7 +196,7 @@ async def get_driver_profile(
 
     feedbacks = await list_driver_feedback_items(store, user_id)
 
-    return DriverProfileOut(
+    profile = DriverProfileOut(
         id=driver["id"],
         full_name=driver["full_name"],
         initials=driver["initials"],
@@ -194,6 +212,12 @@ async def get_driver_profile(
         negative_report_count=int(driver.get("negative_report_count", 0)),
         shared_trips_count=int(driver.get("shared_trips_count", 0)),
         feedbacks=feedbacks,
+    )
+    return apply_http_cache(
+        request,
+        response,
+        profile,
+        cache_control="private, max-age=120, stale-while-revalidate=300",
     )
 
 

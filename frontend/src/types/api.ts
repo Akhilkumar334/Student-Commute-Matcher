@@ -158,11 +158,15 @@ export interface TripTimelineItem {
   departure_at: string;
   total_seats: number;
   available_seats: number;
+  max_detour_km?: number;
+  pickup_flexibility_min?: number;
   vehicle_type: string;
   has_ac: boolean;
+  is_paused?: boolean;
   status: string;
   request_id: string | null;
   request_status: string | null;
+  has_feedback?: boolean;
   match_score: number | null;
   estimated_saving_inr: string | number;
   estimated_co2_kg: number;
@@ -251,11 +255,25 @@ export interface CommunityImpactOut {
   co2_avoided_kg: number;
 }
 
+export interface NotificationOut {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  payload: Record<string, unknown>;
+  is_read: boolean;
+  created_at: string;
+}
+
 export interface TripCreatePayload {
   origin_name: string;
   origin_landmark: string;
+  origin_lat?: number;
+  origin_lng?: number;
   destination_name: string;
   destination_gate: string;
+  dest_lat?: number;
+  dest_lng?: number;
   departure_at: string;
   vehicle_type: "car" | "bike";
   total_seats: number;

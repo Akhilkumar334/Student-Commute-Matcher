@@ -1,0 +1,10 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Verification documents are uploaded and served via FastAPI signed URLs / authenticated proxy.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

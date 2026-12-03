@@ -8,6 +8,13 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from app.core.constants import (
+    CAMPUS_TZ,
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
 from app.core.store import StoreProtocol, parse_dt
 from app.schemas.trip import DriverSummary, MatchCardOut
 
@@ -60,8 +67,9 @@ def point_to_segment_km(
 
 
 def format_time_label(dt: datetime) -> str:
-    """Format departure timestamp as e.g. '8:05 AM'."""
-    return f"{dt.hour % 12 or 12}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
+    """Format departure timestamp in campus local time as e.g. '8:05 AM'."""
+    local_dt = parse_dt(dt).astimezone(CAMPUS_TZ)
+    return f"{local_dt.hour % 12 or 12}:{local_dt.minute:02d} {'AM' if local_dt.hour < 12 else 'PM'}"
 
 
 def score_trip_match(
@@ -84,10 +92,10 @@ def score_trip_match(
     if diff_min > flex_limit:
         return None
 
-    t_olat = float(trip.get("origin_lat", 32.1109))
-    t_olng = float(trip.get("origin_lng", 76.5363))
-    t_dlat = float(trip.get("dest_lat", 32.1850))
-    t_dlng = float(trip.get("dest_lng", 76.3950))
+    t_olat = float(trip.get("origin_lat", DEFAULT_ORIGIN_LAT))
+    t_olng = float(trip.get("origin_lng", DEFAULT_ORIGIN_LNG))
+    t_dlat = float(trip.get("dest_lat", DEFAULT_DEST_LAT))
+    t_dlng = float(trip.get("dest_lng", DEFAULT_DEST_LNG))
 
     pickup_offset_km = point_to_segment_km(origin_lat, origin_lng, t_olat, t_olng, t_dlat, t_dlng)
     dest_offset_km = haversine_km(dest_lat, dest_lng, t_dlat, t_dlng)
@@ -154,11 +162,17 @@ async def search_matches(
     vehicle_type: str | None = None,
 ) -> list[MatchCardOut]:
     """Return sorted compatible upcoming trips for a student commuter."""
-    upcoming_trips = await store.query_eq("trips", "status", "upcoming")
-    users_by_id = {u["id"]: u for u in await store.list_all("users")}
+    upcoming_trips = await store.query_where(
+        "trips",
+        filters=[("status", "==", "upcoming")],
+        limit=60,
+    )
 
-    results: list[MatchCardOut] = []
+    preliminary: list[tuple[dict[str, Any], MatchEvaluation]] = []
+    missing_driver_ids: list[str] = []
     for trip in upcoming_trips:
+        if trip.get("is_paused"):
+            continue
         if int(trip.get("available_seats", 0)) < 1:
             continue
         if trip.get("driver_id") == current_user["id"]:
@@ -181,9 +195,16 @@ async def search_matches(
         )
         if evaluated is None:
             continue
+        preliminary.append((trip, evaluated))
+        if not trip.get("driver_summary"):
+            missing_driver_ids.append(trip["driver_id"])
 
-        driver = users_by_id.get(trip["driver_id"])
-        if driver is None:
+    fetched_drivers = await store.get_docs_batch("users", missing_driver_ids)
+
+    results: list[MatchCardOut] = []
+    for trip, evaluated in preliminary:
+        driver_data = trip.get("driver_summary") or fetched_drivers.get(trip["driver_id"])
+        if driver_data is None:
             continue
 
         dep_dt = parse_dt(trip["departure_at"])
@@ -191,13 +212,13 @@ async def search_matches(
             MatchCardOut(
                 trip_id=trip["id"],
                 driver=DriverSummary(
-                    id=driver["id"],
-                    full_name=driver["full_name"],
-                    initials=driver["initials"],
-                    campus_name=driver["campus_name"],
-                    is_verified=bool(driver.get("is_verified", True)),
-                    avatar_tone=driver.get("avatar_tone", "green"),
-                    shared_trips_count=int(driver.get("shared_trips_count", 0)),
+                    id=driver_data["id"],
+                    full_name=driver_data["full_name"],
+                    initials=driver_data["initials"],
+                    campus_name=driver_data["campus_name"],
+                    is_verified=bool(driver_data.get("is_verified", True)),
+                    avatar_tone=driver_data.get("avatar_tone", "green"),
+                    shared_trips_count=int(driver_data.get("shared_trips_count", 0)),
                 ),
                 origin_name=trip["origin_name"],
                 destination_name=trip["destination_name"],

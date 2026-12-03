@@ -1,4 +1,3 @@
-import { getAnalytics, isSupported as isAnalyticsSupported } from "firebase/analytics";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import {
   getAuth,
@@ -44,8 +43,9 @@ export const isFirebaseConfigured = Boolean(
     firebaseConfig.appId
 );
 
+const rawDevMode = stripOuterQuotes(import.meta.env.VITE_AUTH_DEV_MODE).toLowerCase();
 export const isDevAuthEnabled =
-  stripOuterQuotes(import.meta.env.VITE_AUTH_DEV_MODE) !== "false";
+  rawDevMode === "true" || (!import.meta.env.PROD && rawDevMode !== "false");
 
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
@@ -56,8 +56,10 @@ function getFirebaseAuth(): Auth | null {
   if (!appInstance) {
     appInstance = initializeApp(firebaseConfig);
     if (typeof window !== "undefined" && firebaseConfig.measurementId) {
-      void isAnalyticsSupported().then((ok) => {
-        if (ok && appInstance) getAnalytics(appInstance);
+      void import("firebase/analytics").then(async ({ getAnalytics, isSupported }) => {
+        if ((await isSupported()) && appInstance) {
+          getAnalytics(appInstance);
+        }
       });
     }
   }
@@ -143,9 +145,7 @@ export async function getFreshAuthToken(): Promise<string | null> {
   if (auth) {
     await auth.authStateReady();
     if (auth.currentUser) {
-      const fresh = await auth.currentUser.getIdToken();
-      setStoredToken(fresh);
-      return fresh;
+      return auth.currentUser.getIdToken();
     }
   }
   return getStoredToken();

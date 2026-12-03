@@ -1,10 +1,18 @@
 """Smart route matching endpoints."""
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
 
+from app.core.cache import apply_http_cache
+from app.core.constants import (
+    CAMPUS_TZ,
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
 from app.core.store import StoreProtocol, get_store
 from app.schemas.trip import MatchCardOut
 from app.services.auth_service import get_current_user
@@ -15,28 +23,30 @@ router = APIRouter(prefix="/matches", tags=["matches"])
 
 @router.get("/search", response_model=list[MatchCardOut])
 async def search_commute_matches(
+    request: Request,
+    response: Response,
     origin: str = Query(default="Palampur"),
     destination: str = Query(default="RBU Campus"),
-    origin_lat: float = Query(default=32.1109),
-    origin_lng: float = Query(default=76.5363),
-    dest_lat: float = Query(default=32.1850),
-    dest_lng: float = Query(default=76.3950),
+    origin_lat: float = Query(default=DEFAULT_ORIGIN_LAT),
+    origin_lng: float = Query(default=DEFAULT_ORIGIN_LNG),
+    dest_lat: float = Query(default=DEFAULT_DEST_LAT),
+    dest_lng: float = Query(default=DEFAULT_DEST_LNG),
     departure_at: datetime | None = Query(default=None),
     max_detour_km: float = Query(default=5.0, ge=0.0, le=15.0),
     ac_only: bool = Query(default=False),
     vehicle_type: str | None = Query(default=None),
     current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
-) -> list[MatchCardOut]:
+) -> Any:
     """Find and rank compatible shared trips along the student's corridor."""
     if departure_at is None:
-        now = datetime.now(UTC)
-        target_dt = datetime.combine(now.date(), time(8, 0), tzinfo=UTC)
-        if target_dt < now:
+        now_local = datetime.now(CAMPUS_TZ)
+        target_dt = datetime.combine(now_local.date(), time(8, 0), tzinfo=CAMPUS_TZ)
+        if target_dt < now_local - timedelta(minutes=30):
             target_dt = target_dt + timedelta(days=1)
     else:
         target_dt = departure_at
-    return await search_matches(
+    matches = await search_matches(
         store,
         current_user=current_user,
         origin_name=origin,
@@ -49,4 +59,10 @@ async def search_commute_matches(
         max_detour_km=max_detour_km,
         ac_only=ac_only,
         vehicle_type=vehicle_type,
+    )
+    return apply_http_cache(
+        request,
+        response,
+        matches,
+        cache_control="private, max-age=20, stale-while-revalidate=90",
     )

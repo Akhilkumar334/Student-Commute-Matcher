@@ -3,8 +3,9 @@
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
+from app.core.cache import apply_http_cache
 from app.core.store import StoreProtocol, get_store, parse_dt
 from app.schemas.rebalance import RebalanceEventOut
 from app.schemas.trip import TripCreate, TripsListResponse, TripTimelineItem
@@ -15,6 +16,8 @@ from app.services.trip_service import (
     complete_trip,
     create_trip,
     list_my_trips,
+    start_trip,
+    toggle_trip_pause,
 )
 
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -39,8 +42,11 @@ async def publish_trip(
         departure_at=parse_dt(trip["departure_at"]),
         total_seats=int(trip["total_seats"]),
         available_seats=int(trip["available_seats"]),
+        max_detour_km=float(trip.get("max_detour_km", 2.0)),
+        pickup_flexibility_min=int(trip.get("pickup_flexibility_min", 15)),
         vehicle_type=trip.get("vehicle_type", "car"),
         has_ac=bool(trip.get("has_ac", True)),
+        is_paused=bool(trip.get("is_paused", False)),
         status=trip["status"],
         estimated_saving_inr=Decimal(str(trip["estimated_saving_inr"])),
         estimated_co2_kg=float(trip["estimated_co2_kg"]),
@@ -50,11 +56,41 @@ async def publish_trip(
 
 @router.get("/my", response_model=TripsListResponse)
 async def get_my_trips(
+    request: Request,
+    response: Response,
     current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
-) -> TripsListResponse:
+) -> Any:
     """Return upcoming, active, completed, and cancelled trips for the signed-in student."""
-    return await list_my_trips(store, current_user)
+    data = await list_my_trips(store, current_user)
+    return apply_http_cache(
+        request,
+        response,
+        data,
+        cache_control="private, max-age=30, stale-while-revalidate=120",
+    )
+
+
+@router.post("/{trip_id}/start")
+async def mark_trip_started(
+    trip_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
+) -> dict[str, str]:
+    """Transition an upcoming trip to active."""
+    trip = await start_trip(store, current_user, trip_id)
+    return {"id": trip["id"], "status": trip["status"]}
+
+
+@router.post("/{trip_id}/pause")
+async def pause_or_resume_trip(
+    trip_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
+) -> dict[str, Any]:
+    """Pause or resume new bookings on an offered trip."""
+    trip = await toggle_trip_pause(store, current_user, trip_id)
+    return {"id": trip["id"], "is_paused": bool(trip.get("is_paused", False))}
 
 
 @router.post("/{trip_id}/complete")

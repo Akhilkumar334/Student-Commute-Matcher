@@ -6,6 +6,13 @@ from datetime import time
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.constants import (
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
+
 
 class VehicleOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -47,12 +54,12 @@ class CommutePreferenceOut(BaseModel):
 class CommutePreferenceUpdate(BaseModel):
     default_origin: str = Field(min_length=2, max_length=120)
     origin_landmark: str = Field(default="", max_length=120)
-    origin_lat: float = 32.1109
-    origin_lng: float = 76.5363
+    origin_lat: float = DEFAULT_ORIGIN_LAT
+    origin_lng: float = DEFAULT_ORIGIN_LNG
     default_destination: str = Field(min_length=2, max_length=120)
     dest_gate: str = Field(default="Main Gate", max_length=120)
-    dest_lat: float = 32.1850
-    dest_lng: float = 76.3950
+    dest_lat: float = DEFAULT_DEST_LAT
+    dest_lng: float = DEFAULT_DEST_LNG
     default_departure_time: time = time(8, 0)
     max_detour_km: float = Field(default=2.0, ge=0.0, le=15.0)
     pickup_flexibility_min: int = Field(default=10, ge=0, le=60)

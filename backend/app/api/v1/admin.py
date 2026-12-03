@@ -10,7 +10,7 @@ from app.api.v1.feedback import list_driver_feedback_items
 from app.core.store import StoreProtocol, get_store, parse_dt
 from app.schemas.feedback import FeedbackOut
 from app.schemas.user import AdminModerationAction, AdminVerificationDecision, UserOut
-from app.services.auth_service import require_admin
+from app.services.auth_service import apply_effective_role, require_admin
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -25,27 +25,44 @@ async def _get_target_user(store: StoreProtocol, user_id: str) -> dict[str, Any]
 @router.get("/users", response_model=list[UserOut])
 async def admin_list_users(
     filter_by: str = Query("all", pattern="^(all|pending|flagged|verified|suspended)$"),
+    limit: int = Query(50, ge=1, le=200),
     _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> list[dict[str, Any]]:
-    """List users for admin verification and moderation review."""
-    users = await store.list_all("users")
-    users.sort(key=lambda u: parse_dt(u["created_at"]), reverse=True)
-
+    """List users for admin verification and moderation review using indexed queries."""
     if filter_by == "pending":
-        return [
-            u
-            for u in users
-            if u.get("student_verification_status") == "pending"
-            or u.get("driver_verification_status") == "pending"
-        ]
-    if filter_by == "flagged":
-        return [u for u in users if int(u.get("negative_report_count", 0)) >= 10]
-    if filter_by == "verified":
-        return [u for u in users if u.get("driver_verification_status") == "verified"]
-    if filter_by == "suspended":
-        return [u for u in users if u.get("is_suspended") or u.get("is_banned")]
-    return users
+        stu_pending = await store.query_eq("users", "student_verification_status", "pending")
+        drv_pending = await store.query_eq("users", "driver_verification_status", "pending")
+        merged = {u["id"]: u for u in [*stu_pending, *drv_pending]}
+        users = list(merged.values())
+    elif filter_by == "flagged":
+        users = await store.query_where(
+            "users",
+            filters=[("negative_report_count", ">=", 10)],
+            order_by="negative_report_count",
+            descending=True,
+            limit=limit,
+        )
+    elif filter_by == "verified":
+        users = await store.query_where(
+            "users",
+            filters=[("driver_verification_status", "==", "verified")],
+            order_by="created_at",
+            descending=True,
+            limit=limit,
+        )
+    elif filter_by == "suspended":
+        susp = await store.query_eq("users", "is_suspended", True)
+        banned = await store.query_eq("users", "is_banned", True)
+        merged = {u["id"]: u for u in [*susp, *banned]}
+        users = list(merged.values())
+    else:
+        users = await store.query_where(
+            "users", order_by="created_at", descending=True, limit=limit
+        )
+
+    users.sort(key=lambda u: parse_dt(u["created_at"]), reverse=True)
+    return [apply_effective_role(u) for u in users[:limit]]
 
 
 @router.post("/users/{user_id}/verify-student", response_model=UserOut)

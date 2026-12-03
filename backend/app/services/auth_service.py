@@ -9,6 +9,12 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import get_settings
+from app.core.constants import (
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
 from app.core.firebase import FirebaseIdentity, verify_firebase_token
 from app.core.store import StoreProtocol, get_store, utc_now_iso
 from app.schemas.user import AuthSessionRequest
@@ -60,17 +66,35 @@ def compute_initials(full_name: str) -> str:
     return f"{parts[0][0]}{parts[-1][0]}".upper()
 
 
+def derive_fallback_name(identity: FirebaseIdentity) -> str:
+    """Derive a clean display name when Firebase omits displayName (e.g., Phone OTP)."""
+    if identity.email:
+        local = identity.email.split("@", 1)[0].strip()
+        parts = [
+            p
+            for p in local.replace(".", " ").replace("_", " ").replace("-", " ").split()
+            if p
+        ]
+        if parts:
+            return " ".join(p.capitalize() for p in parts[:3])
+    if identity.phone:
+        digits = "".join(ch for ch in identity.phone if ch.isdigit())
+        if len(digits) >= 4:
+            return f"Commuter {digits[-4:]}"
+    return "Campus Commuter"
+
+
 def default_commute_preference(home_area: str, campus_name: str) -> dict[str, Any]:
     """Return default daily commute preference document."""
     return {
         "default_origin": home_area,
         "origin_landmark": "Near Neugal Café",
-        "origin_lat": 32.1109,
-        "origin_lng": 76.5363,
+        "origin_lat": DEFAULT_ORIGIN_LAT,
+        "origin_lng": DEFAULT_ORIGIN_LNG,
         "default_destination": campus_name,
         "dest_gate": "Main Gate",
-        "dest_lat": 32.1850,
-        "dest_lng": 76.3950,
+        "dest_lat": DEFAULT_DEST_LAT,
+        "dest_lng": DEFAULT_DEST_LNG,
         "default_departure_time": "08:00:00",
         "max_detour_km": 2.0,
         "pickup_flexibility_min": 10,
@@ -103,7 +127,7 @@ async def get_or_create_user_from_identity(
         full_name = (
             (overrides.full_name if overrides and overrides.full_name else None)
             or identity.name
-            or "Aditya Sharma"
+            or derive_fallback_name(identity)
         )
         campus_name = (
             overrides.campus_name if overrides and overrides.campus_name else "RBU Campus"
@@ -155,7 +179,10 @@ async def get_or_create_user_from_identity(
         return apply_effective_role(created)
 
     updates: dict[str, Any] = {}
-    if not user.get("firebase_uid"):
+    stored_uid = user.get("firebase_uid") or ""
+    if not stored_uid or (
+        not identity.uid.startswith("dev-") and stored_uid.startswith(("dev-", "seed-"))
+    ):
         updates["firebase_uid"] = identity.uid
     if overrides:
         if overrides.full_name:

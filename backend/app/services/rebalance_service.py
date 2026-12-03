@@ -7,25 +7,27 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
-from app.core.store import StoreProtocol, parse_dt, utc_now_iso
+from app.core.constants import DEFAULT_DEST_LAT, DEFAULT_DEST_LNG, DEFAULT_ORIGIN_LAT, DEFAULT_ORIGIN_LNG
+from app.core.store import StoreProtocol, parse_dt, ttl_expires_at, utc_now_iso
 from app.schemas.rebalance import RebalanceCandidate, RebalanceEventOut
 from app.services.matching_service import format_time_label, score_trip_match
 
 
-async def _find_candidates_for_trip(
-    store: StoreProtocol,
+def _score_candidates_from_pool(
+    upcoming: list[dict[str, Any]],
+    drivers_by_id: dict[str, dict[str, Any]],
     cancelled_trip: dict[str, Any],
     passenger_id: str,
     pickup_name: str,
     pickup_lat: float,
     pickup_lng: float,
 ) -> list[dict[str, Any]]:
-    upcoming = await store.query_eq("trips", "status", "upcoming")
-    users_by_id = {u["id"]: u for u in await store.list_all("users")}
     candidates: list[dict[str, Any]] = []
 
     for alt in upcoming:
         if alt["id"] == cancelled_trip["id"]:
+            continue
+        if alt.get("is_paused"):
             continue
         if int(alt.get("available_seats", 0)) < 1:
             continue
@@ -38,14 +40,14 @@ async def _find_candidates_for_trip(
             destination_name=cancelled_trip["destination_name"],
             origin_lat=pickup_lat,
             origin_lng=pickup_lng,
-            dest_lat=float(cancelled_trip.get("dest_lat", 32.1850)),
-            dest_lng=float(cancelled_trip.get("dest_lng", 76.3950)),
+            dest_lat=float(cancelled_trip.get("dest_lat", DEFAULT_DEST_LAT)),
+            dest_lng=float(cancelled_trip.get("dest_lng", DEFAULT_DEST_LNG)),
             target_departure_at=parse_dt(cancelled_trip["departure_at"]),
             max_detour_km=max(float(alt.get("max_detour_km", 2.0)), 5.0),
         )
         if evaluated is None:
             continue
-        driver = users_by_id.get(alt["driver_id"])
+        driver = alt.get("driver_summary") or drivers_by_id.get(alt["driver_id"])
         if driver is None:
             continue
         dep_dt = parse_dt(alt["departure_at"])
@@ -96,20 +98,45 @@ async def cancel_trip_and_rebalance(
     if trip.get("status") == "cancelled":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Trip is already cancelled")
 
-    await store.update_doc("trips", trip_id, {"status": "cancelled"})
     reqs = await store.query_eq("ride_requests", "trip_id", trip_id)
     affected = [r for r in reqs if r.get("status") in ("confirmed", "requested")]
 
+    upcoming_pool = (
+        await store.query_where("trips", filters=[("status", "==", "upcoming")], limit=50)
+        if affected
+        else []
+    )
+    missing_driver_ids = [
+        alt["driver_id"]
+        for alt in upcoming_pool
+        if not alt.get("driver_summary") and alt["id"] != trip_id
+    ]
+    drivers_by_id = await store.get_docs_batch("users", missing_driver_ids)
+
+    expires_at = ttl_expires_at()
+    operations: list[dict[str, Any]] = [
+        {"op": "update", "collection": "trips", "doc_id": trip_id, "fields": {"status": "cancelled"}}
+    ]
     events: list[RebalanceEventOut] = []
+    now_iso = utc_now_iso()
+
     for req in affected:
-        await store.update_doc("ride_requests", req["id"], {"status": "cancelled"})
-        candidates = await _find_candidates_for_trip(
-            store,
+        operations.append(
+            {
+                "op": "update",
+                "collection": "ride_requests",
+                "doc_id": req["id"],
+                "fields": {"status": "cancelled", "expires_at": expires_at},
+            }
+        )
+        candidates = _score_candidates_from_pool(
+            upcoming_pool,
+            drivers_by_id,
             trip,
             req["passenger_id"],
             req["pickup_name"],
-            float(req.get("pickup_lat", 32.1109)),
-            float(req.get("pickup_lng", 76.5363)),
+            float(req.get("pickup_lat", DEFAULT_ORIGIN_LAT)),
+            float(req.get("pickup_lng", DEFAULT_ORIGIN_LNG)),
         )
         event_id = str(uuid.uuid4())
         event_doc = {
@@ -121,27 +148,40 @@ async def cancel_trip_and_rebalance(
             "total_affected_passengers": len(affected),
             "reassigned_passengers": 0,
             "status": "pending",
-            "created_at": utc_now_iso(),
+            "expires_at": expires_at,
+            "created_at": now_iso,
         }
-        saved_event = await store.set_doc("rebalance_events", event_id, event_doc)
+        operations.append(
+            {
+                "op": "set",
+                "collection": "rebalance_events",
+                "doc_id": event_id,
+                "data": event_doc,
+            }
+        )
 
         notif_id = str(uuid.uuid4())
-        await store.set_doc(
-            "notifications",
-            notif_id,
+        operations.append(
             {
-                "id": notif_id,
-                "user_id": req["passenger_id"],
-                "kind": "rebalance",
-                "title": "Your driver cancelled",
-                "body": f"CommuteX found {len(candidates)} alternate trip(s) along your route.",
-                "payload": {"rebalance_event_id": event_id, "cancelled_trip_id": trip_id},
-                "is_read": False,
-                "created_at": utc_now_iso(),
-            },
+                "op": "set",
+                "collection": "notifications",
+                "doc_id": notif_id,
+                "data": {
+                    "id": notif_id,
+                    "user_id": req["passenger_id"],
+                    "kind": "rebalance",
+                    "title": "Your driver cancelled",
+                    "body": f"CommuteX found {len(candidates)} alternate trip(s) along your route.",
+                    "payload": {"rebalance_event_id": event_id, "cancelled_trip_id": trip_id},
+                    "is_read": False,
+                    "expires_at": expires_at,
+                    "created_at": now_iso,
+                },
+            }
         )
-        events.append(_event_to_out(saved_event))
+        events.append(_event_to_out(event_doc))
 
+    await store.commit_batch(operations)
     return events
 
 
@@ -172,6 +212,23 @@ async def accept_rebalance_event(
 
 async def list_notifications(store: StoreProtocol, user: dict[str, Any]) -> list[dict[str, Any]]:
     """Return notifications for the signed-in student."""
-    items = await store.query_eq("notifications", "user_id", user["id"])
-    items.sort(key=lambda n: parse_dt(n["created_at"]), reverse=True)
+    items = await store.query_where(
+        "notifications",
+        filters=[("user_id", "==", user["id"])],
+        order_by="created_at",
+        descending=True,
+        limit=25,
+    )
     return items
+
+
+async def mark_notifications_read(store: StoreProtocol, user: dict[str, Any]) -> int:
+    """Mark all unread notifications for the signed-in student as read."""
+    items = await store.query_eq("notifications", "user_id", user["id"])
+    ops = [
+        {"op": "update", "collection": "notifications", "doc_id": n["id"], "fields": {"is_read": True}}
+        for n in items
+        if not n.get("is_read", False)
+    ]
+    await store.commit_batch(ops)
+    return len(ops)
