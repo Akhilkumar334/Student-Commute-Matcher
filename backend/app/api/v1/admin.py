@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.v1.feedback import list_driver_feedback_items
-from app.core.store import StoreProtocol, get_store, parse_dt
+from app.core.store import StoreProtocol, get_store, parse_dt, utc_now_iso
 from app.schemas.admin import (
     AdminActivityItem,
     AdminBookingOut,
@@ -36,6 +37,31 @@ async def _get_target_user(store: StoreProtocol, user_id: str) -> dict[str, Any]
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     return user
+
+
+async def _notify_user(
+    store: StoreProtocol,
+    *,
+    user_id: str,
+    kind: str,
+    title: str,
+    body: str,
+) -> None:
+    notif_id = str(uuid.uuid4())
+    await store.set_doc(
+        "notifications",
+        notif_id,
+        {
+            "id": notif_id,
+            "user_id": user_id,
+            "kind": kind,
+            "title": title,
+            "body": body,
+            "payload": {},
+            "is_read": False,
+            "created_at": utc_now_iso(),
+        },
+    )
 
 
 @router.get("/overview", response_model=AdminOverviewOut)
@@ -223,15 +249,41 @@ async def admin_verify_student(
 ) -> dict[str, Any]:
     """Approve or reject a user's college student ID verification."""
     await _get_target_user(store, user_id)
+    rejection_reason = (
+        payload.reason.strip() if payload.decision == "rejected" and payload.reason else None
+    )
     updates: dict[str, Any] = {
         "student_verification_status": payload.decision,
-        "student_rejection_reason": (
-            payload.reason.strip() if payload.decision == "rejected" and payload.reason else None
-        ),
+        "student_rejection_reason": rejection_reason,
     }
     if payload.decision == "verified":
         updates["is_verified"] = True
-    return await store.update_doc("users", user_id, updates)
+    updated = await store.update_doc("users", user_id, updates)
+
+    if payload.decision == "verified":
+        driver_ok = updated.get("driver_verification_status") == "verified"
+        body = (
+            "Your Student ID is verified. You now have full access to offer rides."
+            if driver_ok
+            else "Your Student ID is verified. Complete Driver Verification to offer rides."
+        )
+        await _notify_user(
+            store,
+            user_id=user_id,
+            kind="verification",
+            title="Student ID approved",
+            body=body,
+        )
+    else:
+        await _notify_user(
+            store,
+            user_id=user_id,
+            kind="verification",
+            title="Student ID rejected",
+            body=rejection_reason or "Please re-upload a clear photo of your college ID card.",
+        )
+
+    return apply_effective_role(updated)
 
 
 @router.post("/users/{user_id}/verify-driver", response_model=UserOut)
@@ -242,14 +294,43 @@ async def admin_verify_driver(
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
     """Approve or reject a user's driving licence and vehicle verification."""
-    await _get_target_user(store, user_id)
+    target = await _get_target_user(store, user_id)
+    rejection_reason = (
+        payload.reason.strip() if payload.decision == "rejected" and payload.reason else None
+    )
     updates: dict[str, Any] = {
         "driver_verification_status": payload.decision,
-        "driver_rejection_reason": (
-            payload.reason.strip() if payload.decision == "rejected" and payload.reason else None
-        ),
+        "driver_rejection_reason": rejection_reason,
     }
-    return await store.update_doc("users", user_id, updates)
+    updated = await store.update_doc("users", user_id, updates)
+
+    if payload.decision == "verified":
+        needs_student = (
+            target.get("profession", "student") == "student"
+            and updated.get("student_verification_status") != "verified"
+        )
+        body = (
+            "Your driving licence is verified. Once your Student ID is also approved, you can offer rides."
+            if needs_student
+            else "Your driver verification is approved. You can now offer rides on CommuteX."
+        )
+        await _notify_user(
+            store,
+            user_id=user_id,
+            kind="verification",
+            title="Driver verification approved",
+            body=body,
+        )
+    else:
+        await _notify_user(
+            store,
+            user_id=user_id,
+            kind="verification",
+            title="Driver verification rejected",
+            body=rejection_reason or "Please re-upload a clear driving licence and vehicle details.",
+        )
+
+    return apply_effective_role(updated)
 
 
 @router.get("/users/{user_id}/feedback", response_model=list[FeedbackOut])
@@ -289,7 +370,8 @@ async def admin_moderate_driver(
             "is_banned": False,
             "suspension_reason": None,
         }
-    return await store.update_doc("users", user_id, updates)
+    updated = await store.update_doc("users", user_id, updates)
+    return apply_effective_role(updated)
 
 
 @router.get("/trips", response_model=list[AdminTripOut])

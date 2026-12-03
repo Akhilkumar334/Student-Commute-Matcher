@@ -163,17 +163,20 @@ export default function ProfileAndVerification({
     }
     setSubmittingStudent(true);
     try {
-      if (backendConnected && studentFile) {
+      if (backendConnected) {
         const fd = new FormData();
         fd.append("student_id_number", studentIdNumber.trim());
-        fd.append("id_card_image", studentFile);
+        if (studentFile) {
+          fd.append("id_card_image", studentFile);
+        }
         const updated = await api.submitStudentVerification(fd);
         onUserUpdated(updated);
       } else {
         onUserUpdated({
           ...user,
           student_id_number: studentIdNumber.trim(),
-          student_id_image_path: studentPreview || "/uploads/student_ids/preview.png",
+          student_id_image_path:
+            studentPreview || user.student_id_image_path || "/uploads/student_ids/preview.png",
           student_verification_status: "pending",
           student_rejection_reason: null,
         });
@@ -198,7 +201,7 @@ export default function ProfileAndVerification({
     }
     setSubmittingDriver(true);
     try {
-      if (backendConnected && licenseFile) {
+      if (backendConnected) {
         const fd = new FormData();
         fd.append("driving_license_number", licenseNumber.trim());
         fd.append("vehicle_type", vehicleType);
@@ -206,7 +209,9 @@ export default function ProfileAndVerification({
         fd.append("registration_number", registrationNumber.trim());
         fd.append("total_passenger_capacity", String(capacity));
         fd.append("has_ac", String(hasAc));
-        fd.append("license_image", licenseFile);
+        if (licenseFile) {
+          fd.append("license_image", licenseFile);
+        }
         if (rcFile) fd.append("rc_image", rcFile);
         const updated = await api.submitDriverVerification(fd);
         onUserUpdated(updated);
@@ -214,8 +219,9 @@ export default function ProfileAndVerification({
         onUserUpdated({
           ...user,
           driving_license_number: licenseNumber.trim().toUpperCase(),
-          driver_license_image_path: licensePreview || "/uploads/driver_docs/license.png",
-          vehicle_rc_image_path: rcPreview,
+          driver_license_image_path:
+            licensePreview || user.driver_license_image_path || "/uploads/driver_docs/license.png",
+          vehicle_rc_image_path: rcPreview || user.vehicle_rc_image_path,
           driver_verification_status: "pending",
           driver_rejection_reason: null,
         });

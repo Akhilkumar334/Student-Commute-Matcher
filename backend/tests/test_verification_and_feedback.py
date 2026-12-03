@@ -603,6 +603,59 @@ async def test_admin_dashboard_crud_overview_bookings_and_feedback(
 
 
 @pytest.mark.asyncio
+async def test_vercel_firestore_document_fallback_and_admin_notification(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    settings.ADMIN_EMAILS = []
+    settings.ADMIN_IDS = []
+    monkeypatch.setattr(settings, "VERCEL", "1")
+    monkeypatch.setattr(
+        "app.services.upload_service.get_storage_bucket",
+        lambda: None,
+    )
+
+    student_headers = {"Authorization": "Bearer dev:google:fallback.student@rbu.ac.in"}
+    session_resp = await client.post("/api/v1/auth/session", headers=student_headers, json={})
+    assert session_resp.status_code == 200
+    user_id = session_resp.json()["id"]
+
+    payload_bytes = b"\x89PNG\r\n\x1a\nfallback-id-card"
+    stu_resp = await client.post(
+        "/api/v1/users/me/student-verification",
+        headers=student_headers,
+        data={"student_id_number": "RBU2024CS001"},
+        files={"id_card_image": ("college_id.png", payload_bytes, "image/png")},
+    )
+    assert stu_resp.status_code == 200
+    doc_path = stu_resp.json()["student_id_image_path"]
+    assert doc_path.startswith("/api/v1/users/documents/")
+
+    # Admin can fetch the persisted document directly via the API route
+    doc_resp = await client.get(doc_path)
+    assert doc_resp.status_code == 200
+    assert doc_resp.content == payload_bytes
+    assert doc_resp.headers["content-type"] == "image/png"
+
+    # Admin approves student ID -> user receives a notification
+    verify_resp = await client.post(
+        f"/api/v1/admin/users/{user_id}/verify-student",
+        headers=ADMIN_HEADERS,
+        json={"decision": "verified"},
+    )
+    assert verify_resp.status_code == 200
+    assert verify_resp.json()["student_verification_status"] == "verified"
+
+    notif_resp = await client.get("/api/v1/rebalance/notifications", headers=student_headers)
+    assert notif_resp.status_code == 200
+    titles = [item["title"] for item in notif_resp.json()]
+    assert "Student ID approved" in titles
+
+
+@pytest.mark.asyncio
 async def test_dynamic_pricing_and_wallet_cancellation_fees(client: AsyncClient) -> None:
     # 1. Compare Bike vs Car pricing across Terrain & Weather multipliers
     bike_clear = await client.post(

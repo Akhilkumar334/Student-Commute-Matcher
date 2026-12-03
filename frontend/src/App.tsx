@@ -3018,8 +3018,23 @@ export default function App() {
     setActive(id);
   }, [isAdmin]);
 
+  const handleOpenOffer = () => {
+    if (
+      user &&
+      (user.is_banned ||
+        user.is_suspended ||
+        user.driver_verification_status !== "verified" ||
+        (user.profession === "student" &&
+          user.student_verification_status !== "verified"))
+    ) {
+      setVerifyPopupOpen(true);
+      return;
+    }
+    setOfferOpen(true);
+  };
+
   const navigate = (id: string) => {
-    if (id === "offer") setOfferOpen(true);
+    if (id === "offer") handleOpenOffer();
     else navigateTo(id);
   };
 
@@ -3060,7 +3075,7 @@ export default function App() {
       {active === "home" && (
         <Home
           setActive={navigateTo}
-          openOffer={() => setOfferOpen(true)}
+          openOffer={handleOpenOffer}
           dashboard={dashboard}
           user={user}
           pickup={pickup}
@@ -3117,7 +3132,7 @@ export default function App() {
           }}
           onResetStatus={handleResetRequestStatus}
           onToggleRidePaused={handleToggleRidePaused}
-          onOpenOffer={() => setOfferOpen(true)}
+          onOpenOffer={handleOpenOffer}
         />
       )}
       {active === "trips" && (
@@ -3125,7 +3140,7 @@ export default function App() {
           trips={trips}
           offeredRides={offeredRides}
           rideRequests={rideRequests}
-          openOffer={() => setOfferOpen(true)}
+          openOffer={handleOpenOffer}
           onManageRequests={() => navigateTo("requests")}
           onCancelTrip={(id) => void openTripCancelConfirm(id)}
           onCancelBooking={(tripId, reqId) => void openTripCancelConfirm(tripId, reqId)}
