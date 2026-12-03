@@ -2,15 +2,18 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
+from app.core.cache import apply_http_cache
 from app.core.store import StoreProtocol, get_store
 from app.schemas.trip import IncomingRequestsResponse, RideRequestCreate, RideRequestOut
 from app.services.auth_service import get_current_user
 from app.services.trip_service import (
     accept_ride_request,
+    cancel_ride_request,
     decline_ride_request,
     list_incoming_requests,
+    reopen_ride_request,
     request_ride,
 )
 
@@ -19,11 +22,19 @@ router = APIRouter(prefix="/ride-requests", tags=["ride-requests"])
 
 @router.get("/incoming", response_model=IncomingRequestsResponse)
 async def get_incoming_requests(
+    request: Request,
+    response: Response,
     current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
-) -> IncomingRequestsResponse:
+) -> Any:
     """List trips offered by the signed-in driver and incoming passenger seat requests."""
-    return await list_incoming_requests(store, current_user)
+    data = await list_incoming_requests(store, current_user)
+    return apply_http_cache(
+        request,
+        response,
+        data,
+        cache_control="private, max-age=20, stale-while-revalidate=90",
+    )
 
 
 @router.post("", response_model=RideRequestOut, status_code=status.HTTP_201_CREATED)
@@ -52,5 +63,25 @@ async def decline_request(
     current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
-    """Decline a passenger seat request (driver only)."""
+    """Decline a passenger seat request or remove an accepted passenger (driver only)."""
     return await decline_ride_request(store, current_user, request_id)
+
+
+@router.post("/{request_id}/reopen", response_model=RideRequestOut)
+async def reopen_request(
+    request_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
+) -> dict[str, Any]:
+    """Move a declined or accepted request back to pending (driver only)."""
+    return await reopen_ride_request(store, current_user, request_id)
+
+
+@router.post("/{request_id}/cancel", response_model=RideRequestOut)
+async def cancel_my_request(
+    request_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
+) -> dict[str, Any]:
+    """Withdraw a passenger's own ride request and restore seat capacity if confirmed."""
+    return await cancel_ride_request(store, current_user, request_id)

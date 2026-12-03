@@ -7,6 +7,13 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.constants import (
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
+
 
 class DriverSummary(BaseModel):
     id: str
@@ -41,12 +48,12 @@ class MatchCardOut(BaseModel):
 class TripCreate(BaseModel):
     origin_name: str = Field(min_length=2, max_length=120)
     origin_landmark: str = Field(default="", max_length=120)
-    origin_lat: float = 32.1109
-    origin_lng: float = 76.5363
+    origin_lat: float = DEFAULT_ORIGIN_LAT
+    origin_lng: float = DEFAULT_ORIGIN_LNG
     destination_name: str = Field(min_length=2, max_length=120)
     destination_gate: str = Field(default="Main Gate", max_length=120)
-    dest_lat: float = 32.1850
-    dest_lng: float = 76.3950
+    dest_lat: float = DEFAULT_DEST_LAT
+    dest_lng: float = DEFAULT_DEST_LNG
     departure_at: datetime
     vehicle_type: str = Field(default="car", pattern="^(car|bike)$")
     total_seats: int = Field(ge=1, le=6)
@@ -65,8 +72,8 @@ class PassengerChip(BaseModel):
 class RideRequestCreate(BaseModel):
     trip_id: str
     pickup_name: str = Field(default="Palampur", max_length=120)
-    pickup_lat: float = 32.1109
-    pickup_lng: float = 76.5363
+    pickup_lat: float = DEFAULT_ORIGIN_LAT
+    pickup_lng: float = DEFAULT_ORIGIN_LNG
     dropoff_name: str = Field(default="RBU Campus", max_length=120)
 
 
@@ -99,11 +106,15 @@ class TripTimelineItem(BaseModel):
     departure_at: datetime
     total_seats: int
     available_seats: int
+    max_detour_km: float = 2.0
+    pickup_flexibility_min: int = 15
     vehicle_type: str
     has_ac: bool
+    is_paused: bool = False
     status: str
     request_id: str | None = None
     request_status: str | None = None
+    has_feedback: bool = False
     match_score: int | None = None
     estimated_saving_inr: Decimal
     estimated_co2_kg: float

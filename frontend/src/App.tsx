@@ -17,6 +17,8 @@ import {
   completeRedirectSignIn,
   getFreshAuthToken,
   getStoredToken,
+  isDevAuthEnabled,
+  isFirebaseConfigured,
   logoutSession,
   stripOuterQuotes,
 } from "./lib/firebase";
@@ -101,6 +103,7 @@ function isAdminPath(): boolean {
 }
 
 const DEPARTURE_SLOTS = ["07:45", "08:00", "08:15", "08:30", "09:00"];
+const OFFLINE_PREVIEW_ALLOWED = !isFirebaseConfigured && isDevAuthEnabled;
 
 const PREVIEW_USER: UserOut = {
   id: "preview-user",
@@ -484,10 +487,10 @@ function Header({
 }
 
 function ImpactStrip({ dashboard }: { dashboard: HomeDashboardOut | null }) {
-  const saved = dashboard ? formatInr(dashboard.quick_impact.saved_today_inr) : "42";
-  const co2 = dashboard ? dashboard.quick_impact.co2_avoided_kg : 2.4;
-  const seats = dashboard ? dashboard.quick_impact.shared_seats : 1;
-  const topPct = dashboard ? dashboard.quick_impact.top_percentile : 18;
+  const saved = dashboard ? formatInr(dashboard.quick_impact.saved_today_inr) : "0";
+  const co2 = dashboard ? dashboard.quick_impact.co2_avoided_kg : 0;
+  const seats = dashboard ? dashboard.quick_impact.shared_seats : 0;
+  const topPct = dashboard ? dashboard.quick_impact.top_percentile : 0;
 
   return (
     <section className="impact-strip">
@@ -514,7 +517,11 @@ function ImpactStrip({ dashboard }: { dashboard: HomeDashboardOut | null }) {
       </div>
       <div className="impact-note">
         <Icon name="spark" size={18} />
-        <span>You’re in the top {topPct}% of campus commuters this month</span>
+        <span>
+          {topPct > 0
+            ? `You’re in the top ${topPct}% of campus commuters this month`
+            : "Share a ride to start building your campus commute impact"}
+        </span>
       </div>
     </section>
   );
@@ -2111,17 +2118,21 @@ export default function App() {
   const isAdmin = isAdminUser(user);
 
   const [dashboard, setDashboard] = useState<HomeDashboardOut | null>(null);
-  const [matches, setMatches] = useState<MatchCardOut[]>(PREVIEW_MATCHES);
-  const [trips, setTrips] = useState<TripsListResponse | null>(PREVIEW_TRIPS);
-  const [rebalanceEvents, setRebalanceEvents] = useState<RebalanceEventOut[]>(
-    PREVIEW_REBALANCE_EVENTS
+  const [matches, setMatches] = useState<MatchCardOut[]>(() =>
+    OFFLINE_PREVIEW_ALLOWED ? PREVIEW_MATCHES : []
+  );
+  const [trips, setTrips] = useState<TripsListResponse | null>(() =>
+    OFFLINE_PREVIEW_ALLOWED ? PREVIEW_TRIPS : null
+  );
+  const [rebalanceEvents, setRebalanceEvents] = useState<RebalanceEventOut[]>(() =>
+    OFFLINE_PREVIEW_ALLOWED ? PREVIEW_REBALANCE_EVENTS : []
   );
 
-  const [offeredRides, setOfferedRides] = useState<OfferedRide[]>(
-    INITIAL_OFFERED_RIDES
+  const [offeredRides, setOfferedRides] = useState<OfferedRide[]>(() =>
+    OFFLINE_PREVIEW_ALLOWED ? INITIAL_OFFERED_RIDES : []
   );
-  const [rideRequests, setRideRequests] = useState<RideRequest[]>(
-    INITIAL_RIDE_REQUESTS
+  const [rideRequests, setRideRequests] = useState<RideRequest[]>(() =>
+    OFFLINE_PREVIEW_ALLOWED ? INITIAL_RIDE_REQUESTS : []
   );
   const [pausedRideIds, setPausedRideIds] = useState<Set<string>>(new Set());
 
@@ -2195,10 +2206,7 @@ export default function App() {
       if (dashRes.status === "fulfilled") setDashboard(dashRes.value);
       if (matchesRes.status === "fulfilled") setMatches(matchesRes.value);
       if (tripsRes.status === "fulfilled") setTrips(tripsRes.value);
-      if (
-        incRes.status === "fulfilled" &&
-        incRes.value.offered_rides.length > 0
-      ) {
+      if (incRes.status === "fulfilled") {
         const mapped = mapIncomingToUi(incRes.value, pausedRideIds);
         setOfferedRides(mapped.rides);
         setRideRequests(mapped.requests);
@@ -2207,6 +2215,16 @@ export default function App() {
     },
     [pausedRideIds]
   );
+
+  const enterOfflinePreview = useCallback(() => {
+    setBackendConnected(false);
+    setUser(PREVIEW_USER);
+    setMatches(PREVIEW_MATCHES);
+    setTrips(PREVIEW_TRIPS);
+    setRebalanceEvents(PREVIEW_REBALANCE_EVENTS);
+    setOfferedRides(INITIAL_OFFERED_RIDES);
+    setRideRequests(INITIAL_RIDE_REQUESTS);
+  }, []);
 
   useEffect(() => {
     let activeMount = true;
@@ -2225,10 +2243,18 @@ export default function App() {
                 ? `Signed in as ${synced.full_name}`
                 : `Signed in via Phone (${synced.full_name})`
             );
-          } catch {
+          } catch (err) {
             if (!activeMount) return;
-            setBackendConnected(false);
-            setUser(PREVIEW_USER);
+            if (OFFLINE_PREVIEW_ALLOWED) {
+              enterOfflinePreview();
+            } else {
+              void logoutSession();
+              notify(
+                err instanceof Error
+                  ? `Sign-in failed: ${err.message}`
+                  : "Could not complete sign-in with backend."
+              );
+            }
           }
           return;
         }
@@ -2244,9 +2270,8 @@ export default function App() {
           await hydrateWorkspace(u);
         } catch {
           if (!activeMount) return;
-          if (existingToken.startsWith("dev:")) {
-            setBackendConnected(false);
-            setUser(PREVIEW_USER);
+          if (existingToken.startsWith("dev:") && OFFLINE_PREVIEW_ALLOWED) {
+            enterOfflinePreview();
           } else {
             void logoutSession();
           }
@@ -2259,7 +2284,7 @@ export default function App() {
     return () => {
       activeMount = false;
     };
-  }, [hydrateWorkspace]);
+  }, [enterOfflinePreview, hydrateWorkspace]);
 
   const handleAuthenticate = async (method: "google" | "phone") => {
     try {
@@ -2272,14 +2297,23 @@ export default function App() {
           ? `Signed in as ${syncedUser.full_name}`
           : `Signed in via Phone (${syncedUser.full_name})`
       );
-    } catch {
-      setBackendConnected(false);
-      setUser(PREVIEW_USER);
-      notify(
-        method === "google"
-          ? "Signed in with Google (Preview Mode)"
-          : "Signed in with Phone Number (Preview Mode)"
-      );
+    } catch (err) {
+      if (OFFLINE_PREVIEW_ALLOWED) {
+        enterOfflinePreview();
+        notify(
+          method === "google"
+            ? "Signed in with Google (Preview Mode)"
+            : "Signed in with Phone Number (Preview Mode)"
+        );
+        return;
+      }
+      await logoutSession().catch(() => undefined);
+      setUser(null);
+      const detail =
+        err instanceof Error && err.message
+          ? err.message
+          : "Unable to connect to the authentication server.";
+      throw new Error(`Sign-in could not be completed: ${detail}`);
     }
   };
 
@@ -2287,9 +2321,13 @@ export default function App() {
     await logoutSession();
     setUser(null);
     setDashboard(null);
-    setTrips(PREVIEW_TRIPS);
-    setMatches(PREVIEW_MATCHES);
-    setRebalanceEvents(PREVIEW_REBALANCE_EVENTS);
+    setTrips(OFFLINE_PREVIEW_ALLOWED ? PREVIEW_TRIPS : null);
+    setMatches(OFFLINE_PREVIEW_ALLOWED ? PREVIEW_MATCHES : []);
+    setRebalanceEvents(OFFLINE_PREVIEW_ALLOWED ? PREVIEW_REBALANCE_EVENTS : []);
+    setOfferedRides(OFFLINE_PREVIEW_ALLOWED ? INITIAL_OFFERED_RIDES : []);
+    setRideRequests(OFFLINE_PREVIEW_ALLOWED ? INITIAL_RIDE_REQUESTS : []);
+    setRequestedTripIds(new Set());
+    setActive("home");
   };
 
   const handleRequestRide = async (match: MatchCardOut) => {

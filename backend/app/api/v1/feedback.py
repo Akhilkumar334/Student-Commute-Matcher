@@ -16,16 +16,18 @@ router = APIRouter(prefix="/feedback", tags=["feedback"])
 
 def build_feedback_out(
     fb: dict[str, Any],
-    passenger: dict[str, Any] | None,
+    passenger: dict[str, Any] | None = None,
 ) -> FeedbackOut:
-    """Convert a feedback document and passenger user document into FeedbackOut."""
+    """Convert a feedback document and optional passenger user document into FeedbackOut."""
+    p_name = fb.get("passenger_name") or (passenger["full_name"] if passenger else "Student")
+    p_initials = fb.get("passenger_initials") or (passenger["initials"] if passenger else "ST")
     return FeedbackOut(
         id=fb["id"],
         trip_id=fb["trip_id"],
         driver_id=fb["driver_id"],
         passenger_id=fb["passenger_id"],
-        passenger_name=passenger["full_name"] if passenger else "Student",
-        passenger_initials=passenger["initials"] if passenger else "ST",
+        passenger_name=p_name,
+        passenger_initials=p_initials,
         rating=int(fb["rating"]),
         comment=fb.get("comment", ""),
         is_negative_report=bool(fb.get("is_negative_report", False)),
@@ -38,10 +40,18 @@ async def list_driver_feedback_items(
     store: StoreProtocol,
     driver_id: str,
 ) -> list[FeedbackOut]:
-    """Fetch and sort all feedback items for a driver newest-first."""
-    fb_docs = await store.query_eq("feedback", "driver_id", driver_id)
-    fb_docs.sort(key=lambda f: parse_dt(f["created_at"]), reverse=True)
-    users_by_id = {u["id"]: u for u in await store.list_all("users")}
+    """Fetch and sort all feedback items for a driver newest-first without full user scans."""
+    fb_docs = await store.query_where(
+        "feedback",
+        filters=[("driver_id", "==", driver_id)],
+        order_by="created_at",
+        descending=True,
+        limit=50,
+    )
+    missing_ids = [
+        f["passenger_id"] for f in fb_docs if not f.get("passenger_name")
+    ]
+    users_by_id = await store.get_docs_batch("users", missing_ids)
     return [build_feedback_out(fb, users_by_id.get(fb["passenger_id"])) for fb in fb_docs]
 
 
@@ -75,6 +85,8 @@ async def submit_feedback(
         "trip_id": trip["id"],
         "driver_id": trip["driver_id"],
         "passenger_id": current_user["id"],
+        "passenger_name": current_user["full_name"],
+        "passenger_initials": current_user["initials"],
         "rating": payload.rating,
         "comment": payload.comment.strip(),
         "is_negative_report": is_negative,
@@ -108,6 +120,7 @@ async def submit_feedback(
 @router.get("/driver/{driver_id}", response_model=list[FeedbackOut])
 async def list_driver_feedback(
     driver_id: str,
+    _current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
 ) -> list[FeedbackOut]:
     """Return all passenger feedback entries for a driver."""

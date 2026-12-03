@@ -6,6 +6,14 @@ from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
+from app.core.cache import public_stats_cache
+from app.core.constants import (
+    CAMPUS_TZ,
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
 from app.core.store import StoreProtocol, parse_dt
 from app.schemas.impact import (
     CommunityImpactOut,
@@ -15,6 +23,7 @@ from app.schemas.impact import (
     WeeklySavingPoint,
 )
 from app.services.matching_service import search_matches
+from app.services.trip_service import campus_stats_doc_id
 
 
 def _parse_time_str(val: str | time) -> time:
@@ -31,13 +40,15 @@ async def get_home_dashboard(store: StoreProtocol, user: dict[str, Any]) -> Home
     destination_name = pref.get("default_destination", user.get("campus_name", "RBU Campus"))
     dest_gate = pref.get("dest_gate", "Main Gate")
     dep_time = _parse_time_str(pref.get("default_departure_time", "08:00:00"))
-    origin_lat = float(pref.get("origin_lat", 32.1109))
-    origin_lng = float(pref.get("origin_lng", 76.5363))
-    dest_lat = float(pref.get("dest_lat", 32.1850))
-    dest_lng = float(pref.get("dest_lng", 76.3950))
+    origin_lat = float(pref.get("origin_lat", DEFAULT_ORIGIN_LAT))
+    origin_lng = float(pref.get("origin_lng", DEFAULT_ORIGIN_LNG))
+    dest_lat = float(pref.get("dest_lat", DEFAULT_DEST_LAT))
+    dest_lng = float(pref.get("dest_lng", DEFAULT_DEST_LNG))
 
-    now = datetime.now(UTC)
-    target_dt = datetime.combine(now.date(), dep_time, tzinfo=UTC)
+    now_local = datetime.now(CAMPUS_TZ)
+    target_dt = datetime.combine(now_local.date(), dep_time, tzinfo=CAMPUS_TZ)
+    if target_dt < now_local - timedelta(minutes=30):
+        target_dt = target_dt + timedelta(days=1)
     matches = await search_matches(
         store,
         current_user=user,
@@ -52,7 +63,7 @@ async def get_home_dashboard(store: StoreProtocol, user: dict[str, Any]) -> Home
     )
 
     records = await store.query_eq("impact_records", "user_id", user["id"])
-    today_start = datetime(now.year, now.month, now.day, tzinfo=UTC)
+    today_start = datetime(now_local.year, now_local.month, now_local.day, tzinfo=CAMPUS_TZ)
     today_recs = [r for r in records if parse_dt(r["recorded_at"]) >= today_start]
 
     saved_today = sum((Decimal(str(r["amount_saved_inr"])) for r in today_recs), Decimal("0.00"))
@@ -169,11 +180,30 @@ async def get_impact_summary(
 
 
 async def get_community_impact(store: StoreProtocol, campus_name: str) -> CommunityImpactOut:
-    """Aggregate campus-wide savings, shared trips, and CO2 avoided."""
+    """Return campus-wide savings, shared trips, and CO2 avoided from pre-aggregated stats."""
+    cache_key = f"community:{campus_name}"
+    cached = public_stats_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    stats_id = campus_stats_doc_id(campus_name)
+    stats_doc = await store.get_doc("community_stats", stats_id)
+    if stats_doc is not None:
+        result = CommunityImpactOut(
+            campus_name=stats_doc.get("campus_name", campus_name),
+            total_saved_inr=Decimal(str(round(float(stats_doc.get("total_saved_inr", 0)), 2))),
+            shared_trips=int(stats_doc.get("shared_trips", 0)),
+            co2_avoided_kg=round(float(stats_doc.get("co2_avoided_kg", 0)), 1),
+        )
+        public_stats_cache.set(cache_key, result, ttl_seconds=60.0)
+        return result
+
+    # One-time backfill if community_stats doc does not exist yet
     campus_user_ids = {
-        u["id"] for u in await store.list_all("users") if u.get("campus_name") == campus_name
+        u["id"]
+        for u in await store.query_eq("users", "campus_name", campus_name)
     }
-    all_records = await store.list_all("impact_records")
+    all_records = await store.list_all("impact_records") if campus_user_ids else []
     campus_records = [r for r in all_records if r.get("user_id") in campus_user_ids]
 
     total_saved = sum(
@@ -182,9 +212,23 @@ async def get_community_impact(store: StoreProtocol, campus_name: str) -> Commun
     )
     co2_total = sum(float(r["co2_avoided_kg"]) for r in campus_records)
 
-    return CommunityImpactOut(
+    await store.set_doc(
+        "community_stats",
+        stats_id,
+        {
+            "id": stats_id,
+            "campus_name": campus_name,
+            "total_saved_inr": float(total_saved),
+            "shared_trips": len(campus_records),
+            "co2_avoided_kg": round(co2_total, 2),
+        },
+    )
+
+    result = CommunityImpactOut(
         campus_name=campus_name,
         total_saved_inr=total_saved,
         shared_trips=len(campus_records),
         co2_avoided_kg=round(co2_total, 1),
     )
+    public_stats_cache.set(cache_key, result, ttl_seconds=60.0)
+    return result

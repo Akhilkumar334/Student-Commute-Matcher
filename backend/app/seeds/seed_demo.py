@@ -7,8 +7,20 @@ import uuid
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
+from app.core.constants import (
+    CAMPUS_TZ,
+    DEFAULT_DEST_LAT,
+    DEFAULT_DEST_LNG,
+    DEFAULT_ORIGIN_LAT,
+    DEFAULT_ORIGIN_LNG,
+)
 from app.core.store import FirestoreStore, StoreProtocol, utc_now_iso
 from app.services.auth_service import default_commute_preference
+from app.services.trip_service import (
+    build_driver_summary_dict,
+    build_passenger_summary_dict,
+    campus_stats_doc_id,
+)
 
 
 async def seed_demo_data(store: StoreProtocol) -> None:
@@ -18,8 +30,9 @@ async def seed_demo_data(store: StoreProtocol) -> None:
         return
 
     now = datetime.now(UTC)
-    today_8am = datetime.combine(now.date(), time(8, 0), tzinfo=UTC)
-    if today_8am < now:
+    now_local = datetime.now(CAMPUS_TZ)
+    today_8am = datetime.combine(now_local.date(), time(8, 0), tzinfo=CAMPUS_TZ)
+    if today_8am < now_local - timedelta(minutes=30):
         today_8am = today_8am + timedelta(days=1)
 
     aditya_id = str(uuid.uuid4())
@@ -227,6 +240,7 @@ async def seed_demo_data(store: StoreProtocol) -> None:
             "created_at": now_iso,
         },
     ]
+    users_by_id = {u["id"]: u for u in users}
     for u in users:
         await store.set_doc("users", u["id"], u)
 
@@ -390,6 +404,11 @@ async def seed_demo_data(store: StoreProtocol) -> None:
         },
     ]
     for t in trips:
+        t["dest_lat"] = DEFAULT_DEST_LAT
+        t["dest_lng"] = DEFAULT_DEST_LNG
+        t["is_paused"] = False
+        if t["driver_id"] in users_by_id:
+            t["driver_summary"] = build_driver_summary_dict(users_by_id[t["driver_id"]])
         await store.set_doc("trips", t["id"], t)
 
     ride_requests = [
@@ -480,6 +499,8 @@ async def seed_demo_data(store: StoreProtocol) -> None:
         },
     ]
     for req in ride_requests:
+        if req["passenger_id"] in users_by_id:
+            req["passenger_summary"] = build_passenger_summary_dict(users_by_id[req["passenger_id"]])
         await store.set_doc("ride_requests", req["id"], req)
 
     weekly_amounts = [
@@ -553,6 +574,18 @@ async def seed_demo_data(store: StoreProtocol) -> None:
             "reassigned_passengers": 1,
             "status": "pending",
             "created_at": now_iso,
+        },
+    )
+
+    await store.set_doc(
+        "community_stats",
+        campus_stats_doc_id("RBU Campus"),
+        {
+            "id": campus_stats_doc_id("RBU Campus"),
+            "campus_name": "RBU Campus",
+            "total_saved_inr": float(sum(weekly_amounts)),
+            "shared_trips": len(weekly_amounts),
+            "co2_avoided_kg": round(len(weekly_amounts) * 5.25, 2),
         },
     )
 

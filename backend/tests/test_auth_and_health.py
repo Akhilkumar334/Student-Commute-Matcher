@@ -54,3 +54,34 @@ def test_settings_strips_outer_quotes_for_pasted_vercel_values() -> None:
     )
     assert settings.service_account_raw == '{"project_id": "demo"}'
     assert settings.CORS_ORIGINS == ["http://localhost:8443", "https://*.vercel.app"]
+
+
+def test_settings_accepts_plain_and_quoted_env_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import Settings
+
+    monkeypatch.setenv("ADMIN_EMAILS", "lostlikezoro01@gmail.com")
+    monkeypatch.setenv("ADMIN_IDS", '"lostlikezoro01@gmail.com,second@rbu.ac.in"')
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        '\'["http://localhost:8443","https://*.vercel.app"]\'',
+    )
+    monkeypatch.setenv("FIREBASE_PROJECT_ID", '"commute-x-matcher"')
+
+    settings = Settings(_env_file=None)
+    assert settings.ADMIN_EMAILS == ["lostlikezoro01@gmail.com"]
+    assert settings.ADMIN_IDS == ["lostlikezoro01@gmail.com", "second@rbu.ac.in"]
+    assert settings.CORS_ORIGINS == ["http://localhost:8443", "https://*.vercel.app"]
+    assert settings.FIREBASE_PROJECT_ID == "commute-x-matcher"
+
+
+@pytest.mark.asyncio
+async def test_auth_session_phone_without_name_uses_commuter_fallback(client: AsyncClient) -> None:
+    resp = await client.post(
+        "/api/v1/auth/session",
+        headers={"Authorization": "Bearer dev:phone:+919988774321"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["full_name"] == "Commuter 4321"
+    assert data["full_name"] != "Aditya Sharma"
+    assert data["phone"] == "+919988774321"

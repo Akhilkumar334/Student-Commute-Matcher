@@ -4,13 +4,19 @@ import json
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-UPLOAD_ROOT = Path("/tmp/uploads") if os.environ.get("VERCEL") else ROOT_DIR / "uploads"
+IS_SERVERLESS = bool(
+    os.environ.get("VERCEL")
+    or os.environ.get("VERCEL_ENV")
+    or os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+)
+UPLOAD_ROOT = Path("/tmp/uploads") if IS_SERVERLESS else ROOT_DIR / "uploads"
 
 
 def _strip_outer_quotes(value: str) -> str:
@@ -39,21 +45,40 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
     AUTH_DEV_MODE: bool = False
     FIREBASE_PROJECT_ID: str = ""
+    FIREBASE_STORAGE_BUCKET: str = ""
+    VITE_FIREBASE_STORAGE_BUCKET: str = ""
     FIREBASE_CREDENTIALS_JSON: str = ""
     FIREBASE_SERVICE_ACCOUNT_KEY: str = ""
-    CORS_ORIGINS: list[str] = [
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:8443",
         "http://127.0.0.1:8443",
         "http://localhost:5173",
     ]
-    ADMIN_IDS: list[str] = []
-    ADMIN_EMAILS: list[str] = []
+    ADMIN_IDS: Annotated[list[str], NoDecode] = []
+    ADMIN_EMAILS: Annotated[list[str], NoDecode] = []
     VERCEL: str = ""
 
     @property
     def service_account_raw(self) -> str:
         """Return whichever Firebase service-account env variable is populated."""
         return _strip_outer_quotes(self.FIREBASE_CREDENTIALS_JSON or self.FIREBASE_SERVICE_ACCOUNT_KEY)
+
+    @property
+    def storage_bucket_name(self) -> str:
+        """Return configured Firebase Storage bucket name if available."""
+        raw = _strip_outer_quotes(self.FIREBASE_STORAGE_BUCKET or self.VITE_FIREBASE_STORAGE_BUCKET)
+        if raw:
+            return raw
+        if self.FIREBASE_PROJECT_ID:
+            return f"{self.FIREBASE_PROJECT_ID}.firebasestorage.app"
+        return ""
+
+    @field_validator("FIREBASE_PROJECT_ID", "FIREBASE_STORAGE_BUCKET", "VITE_FIREBASE_STORAGE_BUCKET", mode="before")
+    @classmethod
+    def strip_string_quotes(cls, value: str) -> str:
+        if isinstance(value, str):
+            return _strip_outer_quotes(value)
+        return value
 
     @field_validator("CORS_ORIGINS", "ADMIN_IDS", "ADMIN_EMAILS", mode="before")
     @classmethod
@@ -63,8 +88,17 @@ class Settings(BaseSettings):
             if not stripped:
                 return []
             if stripped.startswith("["):
-                return [str(item).strip() for item in json.loads(stripped) if str(item).strip()]
-            return [item.strip() for item in stripped.split(",") if item.strip()]
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, list):
+                        return [str(item).strip() for item in parsed if str(item).strip()]
+                except json.JSONDecodeError:
+                    pass
+            return [
+                _strip_outer_quotes(item)
+                for item in stripped.split(",")
+                if _strip_outer_quotes(item)
+            ]
         return value
 
 

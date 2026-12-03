@@ -11,12 +11,18 @@ from fastapi import HTTPException, status
 from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from app.core.constants import EPHEMERAL_TTL_DELTA
 from app.core.firebase import get_firestore_client
 
 
 def utc_now_iso() -> str:
     """Return ISO-8601 UTC timestamp string."""
     return datetime.now(UTC).isoformat()
+
+
+def ttl_expires_at() -> datetime:
+    """Return UTC datetime for Firestore TTL auto-expiry of ephemeral documents."""
+    return datetime.now(UTC) + EPHEMERAL_TTL_DELTA
 
 
 def parse_dt(value: datetime | str) -> datetime:
@@ -35,6 +41,27 @@ class StoreProtocol(Protocol):
     async def set_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> dict[str, Any]: ...
     async def update_doc(self, collection: str, doc_id: str, fields: dict[str, Any]) -> dict[str, Any]: ...
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]: ...
+    async def query_where(
+        self,
+        collection: str,
+        *,
+        filters: list[tuple[str, str, Any]] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]: ...
+    async def get_docs_batch(
+        self, collection: str, doc_ids: list[str]
+    ) -> dict[str, dict[str, Any]]: ...
+    async def increment_doc(
+        self,
+        collection: str,
+        doc_id: str,
+        increments: dict[str, int | float],
+        *,
+        defaults: dict[str, Any] | None = None,
+    ) -> None: ...
+    async def commit_batch(self, operations: list[dict[str, Any]]) -> None: ...
     async def list_all(self, collection: str) -> list[dict[str, Any]]: ...
     async def create_ride_request_tx(
         self,
@@ -54,6 +81,18 @@ class StoreProtocol(Protocol):
         *,
         request_id: str,
         driver_id: str,
+    ) -> dict[str, Any]: ...
+    async def reopen_ride_request_tx(
+        self,
+        *,
+        request_id: str,
+        driver_id: str,
+    ) -> dict[str, Any]: ...
+    async def cancel_ride_request_tx(
+        self,
+        *,
+        request_id: str,
+        passenger_id: str,
     ) -> dict[str, Any]: ...
     async def accept_rebalance_tx(
         self,
@@ -103,20 +142,96 @@ class FirestoreStore:
         return await asyncio.to_thread(_run)
 
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]:
+        return await self.query_where(collection, filters=[(field, "==", value)])
+
+    async def query_where(
+        self,
+        collection: str,
+        *,
+        filters: list[tuple[str, str, Any]] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
         def _run() -> list[dict[str, Any]]:
-            snaps = (
-                self._client.collection(collection)
-                .where(filter=FieldFilter(field, "==", value))
-                .stream()
-            )
+            q: Any = self._client.collection(collection)
+            for field, op, value in filters or []:
+                q = q.where(filter=FieldFilter(field, op, value))
+            if order_by:
+                direction = (
+                    firestore.Query.DESCENDING if descending else firestore.Query.ASCENDING
+                )
+                q = q.order_by(order_by, direction=direction)
+            if limit is not None:
+                q = q.limit(limit)
             items = []
-            for snap in snaps:
+            for snap in q.stream():
                 data = snap.to_dict() or {}
                 data.setdefault("id", snap.id)
                 items.append(data)
             return items
 
         return await asyncio.to_thread(_run)
+
+    async def get_docs_batch(
+        self, collection: str, doc_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        unique_ids = [doc_id for doc_id in dict.fromkeys(doc_ids) if doc_id]
+        if not unique_ids:
+            return {}
+
+        def _run() -> dict[str, dict[str, Any]]:
+            col = self._client.collection(collection)
+            refs = [col.document(doc_id) for doc_id in unique_ids]
+            result: dict[str, dict[str, Any]] = {}
+            for snap in self._client.get_all(refs):
+                if snap.exists:
+                    data = snap.to_dict() or {}
+                    data.setdefault("id", snap.id)
+                    result[snap.id] = data
+            return result
+
+        return await asyncio.to_thread(_run)
+
+    async def increment_doc(
+        self,
+        collection: str,
+        doc_id: str,
+        increments: dict[str, int | float],
+        *,
+        defaults: dict[str, Any] | None = None,
+    ) -> None:
+        def _run() -> None:
+            ref = self._client.collection(collection).document(doc_id)
+            payload: dict[str, Any] = {**(defaults or {}), "id": doc_id}
+            for k, v in increments.items():
+                payload[k] = firestore.Increment(v)
+            ref.set(payload, merge=True)
+
+        await asyncio.to_thread(_run)
+
+    async def commit_batch(self, operations: list[dict[str, Any]]) -> None:
+        if not operations:
+            return
+
+        def _run() -> None:
+            batch = self._client.batch()
+            for op in operations:
+                kind = op["op"]
+                ref = self._client.collection(op["collection"]).document(op["doc_id"])
+                if kind == "set":
+                    payload = {**op["data"], "id": op["doc_id"]}
+                    batch.set(ref, payload)
+                elif kind == "update":
+                    batch.update(ref, op["fields"])
+                elif kind == "increment":
+                    payload = {**(op.get("defaults") or {}), "id": op["doc_id"]}
+                    for k, v in op["increments"].items():
+                        payload[k] = firestore.Increment(v)
+                    batch.set(ref, payload, merge=True)
+            batch.commit()
+
+        await asyncio.to_thread(_run)
 
     async def list_all(self, collection: str) -> list[dict[str, Any]]:
         def _run() -> list[dict[str, Any]]:
@@ -173,6 +288,11 @@ class FirestoreStore:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="Trip is no longer accepting requests",
+                    )
+                if trip.get("is_paused"):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Bookings are currently paused for this trip",
                     )
                 if int(trip.get("available_seats", 0)) < 1:
                     raise HTTPException(
@@ -267,13 +387,114 @@ class FirestoreStore:
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Not the trip driver",
                     )
-                if req.get("status") != "requested":
+                prev_status = req.get("status")
+                if prev_status not in ("requested", "confirmed"):
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Request is not pending",
+                        detail="Request cannot be declined in its current state",
                     )
-                transaction.update(req_ref, {"status": "declined"})
+                if prev_status == "confirmed":
+                    seats = int(trip.get("available_seats", 0))
+                    total = int(trip.get("total_seats", seats + 1))
+                    transaction.update(trip_ref, {"available_seats": min(total, seats + 1)})
+                expires_at = ttl_expires_at()
+                transaction.update(req_ref, {"status": "declined", "expires_at": expires_at})
                 req["status"] = "declined"
+                req["id"] = req_snap.id
+                return req
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
+
+    async def reopen_ride_request_tx(
+        self,
+        *,
+        request_id: str,
+        driver_id: str,
+    ) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            req_ref = self._client.collection("ride_requests").document(request_id)
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                req_snap = req_ref.get(transaction=transaction)
+                if not req_snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Ride request not found",
+                    )
+                req = req_snap.to_dict() or {}
+                trip_ref = self._client.collection("trips").document(req["trip_id"])
+                trip_snap = trip_ref.get(transaction=transaction)
+                trip = trip_snap.to_dict() or {}
+                if trip.get("driver_id") != driver_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Not the trip driver",
+                    )
+                prev_status = req.get("status")
+                if prev_status not in ("declined", "confirmed"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Only declined or confirmed requests can move back to pending",
+                    )
+                if prev_status == "confirmed":
+                    seats = int(trip.get("available_seats", 0))
+                    total = int(trip.get("total_seats", seats + 1))
+                    transaction.update(trip_ref, {"available_seats": min(total, seats + 1)})
+                transaction.update(req_ref, {"status": "requested", "expires_at": None})
+                req["status"] = "requested"
+                req["id"] = req_snap.id
+                return req
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
+
+    async def cancel_ride_request_tx(
+        self,
+        *,
+        request_id: str,
+        passenger_id: str,
+    ) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            req_ref = self._client.collection("ride_requests").document(request_id)
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                req_snap = req_ref.get(transaction=transaction)
+                if not req_snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Ride request not found",
+                    )
+                req = req_snap.to_dict() or {}
+                if req.get("passenger_id") != passenger_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Not your ride request",
+                    )
+                prev_status = req.get("status")
+                if prev_status not in ("requested", "confirmed"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Ride request cannot be cancelled in its current state",
+                    )
+                if prev_status == "confirmed":
+                    trip_ref = self._client.collection("trips").document(req["trip_id"])
+                    trip_snap = trip_ref.get(transaction=transaction)
+                    if trip_snap.exists:
+                        trip = trip_snap.to_dict() or {}
+                        seats = int(trip.get("available_seats", 0))
+                        total = int(trip.get("total_seats", seats + 1))
+                        transaction.update(trip_ref, {"available_seats": min(total, seats + 1)})
+                transaction.update(
+                    req_ref, {"status": "cancelled", "expires_at": ttl_expires_at()}
+                )
+                req["status"] = "cancelled"
                 req["id"] = req_snap.id
                 return req
 
@@ -288,9 +509,39 @@ class FirestoreStore:
         passenger_id: str,
         selected_trip_id: str,
     ) -> dict[str, Any]:
+        import uuid
+
+        ev_snap_pre = await self.get_doc("rebalance_events", event_id)
+        old_reqs_pre = (
+            await self.query_eq("ride_requests", "trip_id", ev_snap_pre["cancelled_trip_id"])
+            if ev_snap_pre
+            else []
+        )
+        old_req_pre = next(
+            (r for r in old_reqs_pre if r.get("passenger_id") == passenger_id), None
+        )
+        target_reqs_pre = await self.query_eq("ride_requests", "trip_id", selected_trip_id)
+        if any(
+            r.get("passenger_id") == passenger_id and r.get("status") in ("requested", "confirmed")
+            for r in target_reqs_pre
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You already have an active seat on the selected trip",
+            )
+        notifs_pre = await self.query_eq("notifications", "user_id", passenger_id)
+        notif_ids_to_read = [
+            n["id"]
+            for n in notifs_pre
+            if not n.get("is_read")
+            and n.get("payload", {}).get("rebalance_event_id") == event_id
+        ]
+
         def _run() -> dict[str, Any]:
             ev_ref = self._client.collection("rebalance_events").document(event_id)
             new_trip_ref = self._client.collection("trips").document(selected_trip_id)
+            new_req_id = str(uuid.uuid4())
+            new_req_ref = self._client.collection("ride_requests").document(new_req_id)
 
             tx = self._client.transaction()
 
@@ -321,7 +572,12 @@ class FirestoreStore:
                         detail="Alternate trip unavailable",
                     )
                 new_trip = trip_snap.to_dict() or {}
-                if new_trip.get("status") != "upcoming":
+                if new_trip.get("driver_id") == passenger_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Cannot reassign onto your own trip",
+                    )
+                if new_trip.get("status") != "upcoming" or new_trip.get("is_paused"):
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="Alternate trip unavailable",
@@ -343,58 +599,73 @@ class FirestoreStore:
                         "status": "reassigned",
                     },
                 )
+                if old_req_pre is not None:
+                    old_req_ref = self._client.collection("ride_requests").document(
+                        old_req_pre["id"]
+                    )
+                    transaction.update(
+                        old_req_ref,
+                        {"status": "reassigned", "expires_at": ttl_expires_at()},
+                    )
+
+                matched = next(
+                    (
+                        c
+                        for c in event.get("candidate_snapshots", [])
+                        if c["trip_id"] == selected_trip_id
+                    ),
+                    None,
+                )
+                match_score = matched["match_score"] if matched else 90
+                detour_km = matched["detour_km"] if matched else 1.0
+                transaction.set(
+                    new_req_ref,
+                    {
+                        "id": new_req_id,
+                        "trip_id": selected_trip_id,
+                        "passenger_id": passenger_id,
+                        "pickup_name": (
+                            old_req_pre["pickup_name"] if old_req_pre else new_trip["origin_name"]
+                        ),
+                        "pickup_lat": (
+                            old_req_pre["pickup_lat"] if old_req_pre else new_trip["origin_lat"]
+                        ),
+                        "pickup_lng": (
+                            old_req_pre["pickup_lng"] if old_req_pre else new_trip["origin_lng"]
+                        ),
+                        "dropoff_name": (
+                            old_req_pre["dropoff_name"]
+                            if old_req_pre
+                            else new_trip["destination_name"]
+                        ),
+                        "passenger_summary": (
+                            old_req_pre.get("passenger_summary") if old_req_pre else None
+                        ),
+                        "match_score": match_score,
+                        "route_overlap_pct": min(99, match_score + 2),
+                        "time_compatibility_pct": match_score,
+                        "detour_km": detour_km,
+                        "estimated_saving_inr": str(new_trip.get("estimated_saving_inr", "42.00")),
+                        "status": "confirmed",
+                        "reassigned_from_trip_id": event["cancelled_trip_id"],
+                        "created_at": utc_now_iso(),
+                    },
+                )
+                for nid in notif_ids_to_read:
+                    transaction.update(
+                        self._client.collection("notifications").document(nid),
+                        {"is_read": True},
+                    )
+
                 event["selected_trip_id"] = selected_trip_id
                 event["reassigned_passengers"] = updated_count
                 event["status"] = "reassigned"
                 event["id"] = ev_snap.id
-                return event, new_trip
+                return event
 
             return _in_tx(tx)
 
-        event, new_trip = await asyncio.to_thread(_run)
-
-        old_reqs = await self.query_eq("ride_requests", "trip_id", event["cancelled_trip_id"])
-        old_req = next((r for r in old_reqs if r.get("passenger_id") == passenger_id), None)
-        if old_req is not None:
-            await self.update_doc("ride_requests", old_req["id"], {"status": "reassigned"})
-
-        import uuid
-
-        matched = next(
-            (c for c in event.get("candidate_snapshots", []) if c["trip_id"] == selected_trip_id),
-            None,
-        )
-        match_score = matched["match_score"] if matched else 90
-        detour_km = matched["detour_km"] if matched else 1.0
-        new_req_id = str(uuid.uuid4())
-        await self.set_doc(
-            "ride_requests",
-            new_req_id,
-            {
-                "id": new_req_id,
-                "trip_id": selected_trip_id,
-                "passenger_id": passenger_id,
-                "pickup_name": old_req["pickup_name"] if old_req else new_trip["origin_name"],
-                "pickup_lat": old_req["pickup_lat"] if old_req else new_trip["origin_lat"],
-                "pickup_lng": old_req["pickup_lng"] if old_req else new_trip["origin_lng"],
-                "dropoff_name": old_req["dropoff_name"] if old_req else new_trip["destination_name"],
-                "match_score": match_score,
-                "route_overlap_pct": min(99, match_score + 2),
-                "time_compatibility_pct": match_score,
-                "detour_km": detour_km,
-                "estimated_saving_inr": str(new_trip.get("estimated_saving_inr", "42.00")),
-                "status": "confirmed",
-                "reassigned_from_trip_id": event["cancelled_trip_id"],
-                "created_at": utc_now_iso(),
-            },
-        )
-
-        notifs = await self.query_eq("notifications", "user_id", passenger_id)
-        for n in notifs:
-            if not n.get("is_read") and n.get("payload", {}).get("rebalance_event_id") == event_id:
-                await self.update_doc("notifications", n["id"], {"is_read": True})
-
-        return event
+        return await asyncio.to_thread(_run)
 
 
 class MemoryStore:
@@ -428,6 +699,78 @@ class MemoryStore:
         bucket = self._data.get(collection, {})
         return [copy.deepcopy(d) for d in bucket.values() if d.get(field) == value]
 
+    async def query_where(
+        self,
+        collection: str,
+        *,
+        filters: list[tuple[str, str, Any]] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        bucket = self._data.get(collection, {})
+        items = []
+        for doc in bucket.values():
+            matched = True
+            for field, op, value in filters or []:
+                val = doc.get(field)
+                if op == "==" and val != value:
+                    matched = False
+                elif op == ">=" and (val is None or val < value):
+                    matched = False
+                elif op == "<=" and (val is None or val > value):
+                    matched = False
+                elif op == "in" and val not in value:
+                    matched = False
+                if not matched:
+                    break
+            if matched:
+                items.append(copy.deepcopy(doc))
+        if order_by:
+            items.sort(key=lambda d: str(d.get(order_by) or ""), reverse=descending)
+        if limit is not None:
+            items = items[:limit]
+        return items
+
+    async def get_docs_batch(
+        self, collection: str, doc_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        bucket = self._data.get(collection, {})
+        return {
+            doc_id: copy.deepcopy(bucket[doc_id])
+            for doc_id in dict.fromkeys(doc_ids)
+            if doc_id in bucket
+        }
+
+    async def increment_doc(
+        self,
+        collection: str,
+        doc_id: str,
+        increments: dict[str, int | float],
+        *,
+        defaults: dict[str, Any] | None = None,
+    ) -> None:
+        bucket = self._data.setdefault(collection, {})
+        doc = bucket.setdefault(doc_id, {"id": doc_id, **(defaults or {})})
+        for k, v in increments.items():
+            doc[k] = (doc.get(k, 0) or 0) + v
+
+    async def commit_batch(self, operations: list[dict[str, Any]]) -> None:
+        async with self._lock:
+            for op in operations:
+                kind = op["op"]
+                if kind == "set":
+                    await self.set_doc(op["collection"], op["doc_id"], op["data"])
+                elif kind == "update":
+                    await self.update_doc(op["collection"], op["doc_id"], op["fields"])
+                elif kind == "increment":
+                    await self.increment_doc(
+                        op["collection"],
+                        op["doc_id"],
+                        op["increments"],
+                        defaults=op.get("defaults"),
+                    )
+
     async def list_all(self, collection: str) -> list[dict[str, Any]]:
         return [copy.deepcopy(d) for d in self._data.get(collection, {}).values()]
 
@@ -451,6 +794,11 @@ class MemoryStore:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Trip is no longer accepting requests",
+                )
+            if trip.get("is_paused"):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Bookings are currently paused for this trip",
                 )
             if int(trip.get("available_seats", 0)) < 1:
                 raise HTTPException(
@@ -510,9 +858,73 @@ class MemoryStore:
             trip = self._data.get("trips", {}).get(req["trip_id"])
             if trip is None or trip.get("driver_id") != driver_id:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
-            if req.get("status") != "requested":
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request is not pending")
+            prev_status = req.get("status")
+            if prev_status not in ("requested", "confirmed"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Request cannot be declined in its current state",
+                )
+            if prev_status == "confirmed":
+                seats = int(trip.get("available_seats", 0))
+                total = int(trip.get("total_seats", seats + 1))
+                trip["available_seats"] = min(total, seats + 1)
             req["status"] = "declined"
+            req["expires_at"] = ttl_expires_at()
+            return copy.deepcopy(req)
+
+    async def reopen_ride_request_tx(
+        self,
+        *,
+        request_id: str,
+        driver_id: str,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            req = self._data.get("ride_requests", {}).get(request_id)
+            if req is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride request not found")
+            trip = self._data.get("trips", {}).get(req["trip_id"])
+            if trip is None or trip.get("driver_id") != driver_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
+            prev_status = req.get("status")
+            if prev_status not in ("declined", "confirmed"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only declined or confirmed requests can move back to pending",
+                )
+            if prev_status == "confirmed":
+                seats = int(trip.get("available_seats", 0))
+                total = int(trip.get("total_seats", seats + 1))
+                trip["available_seats"] = min(total, seats + 1)
+            req["status"] = "requested"
+            req["expires_at"] = None
+            return copy.deepcopy(req)
+
+    async def cancel_ride_request_tx(
+        self,
+        *,
+        request_id: str,
+        passenger_id: str,
+    ) -> dict[str, Any]:
+        async with self._lock:
+            req = self._data.get("ride_requests", {}).get(request_id)
+            if req is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ride request not found")
+            if req.get("passenger_id") != passenger_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your ride request")
+            prev_status = req.get("status")
+            if prev_status not in ("requested", "confirmed"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Ride request cannot be cancelled in its current state",
+                )
+            if prev_status == "confirmed":
+                trip = self._data.get("trips", {}).get(req["trip_id"])
+                if trip is not None:
+                    seats = int(trip.get("available_seats", 0))
+                    total = int(trip.get("total_seats", seats + 1))
+                    trip["available_seats"] = min(total, seats + 1)
+            req["status"] = "cancelled"
+            req["expires_at"] = ttl_expires_at()
             return copy.deepcopy(req)
 
     async def accept_rebalance_tx(
