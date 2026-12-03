@@ -1,16 +1,14 @@
-"""Deterministic commute route matching and scoring engine."""
+"""Deterministic commute route matching and scoring engine (Firestore-backed)."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.models import Trip, TripStatus, User
+from app.core.store import StoreProtocol, parse_dt
 from app.schemas.trip import DriverSummary, MatchCardOut
 
 
@@ -61,18 +59,13 @@ def point_to_segment_km(
     return math.hypot(px - proj_x, py - proj_y)
 
 
-def _ensure_utc(dt: datetime) -> datetime:
-    """Ensure datetime is timezone-aware UTC even on drivers without tz persistence."""
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-
-
 def format_time_label(dt: datetime) -> str:
     """Format departure timestamp as e.g. '8:05 AM'."""
     return f"{dt.hour % 12 or 12}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
 
 
 def score_trip_match(
-    trip: Trip,
+    trip: dict[str, Any],
     *,
     origin_name: str,
     destination_name: str,
@@ -83,43 +76,39 @@ def score_trip_match(
     target_departure_at: datetime,
     max_detour_km: float,
 ) -> MatchEvaluation | None:
-    """Score a candidate trip against a rider query; returns None if filtered out."""
-    diff_min = round(
-        abs((_ensure_utc(trip.departure_at) - _ensure_utc(target_departure_at)).total_seconds()) / 60
-    )
-    flex_limit = max(trip.pickup_flexibility_min, 30)
+    """Score a candidate trip dict against a rider query; returns None if filtered out."""
+    trip_dep = parse_dt(trip["departure_at"])
+    target_dep = parse_dt(target_departure_at)
+    diff_min = round(abs((trip_dep - target_dep).total_seconds()) / 60)
+    flex_limit = max(int(trip.get("pickup_flexibility_min", 10)), 30)
     if diff_min > flex_limit:
         return None
 
-    # Distance from rider pickup to driver corridor (and destination proximity)
-    pickup_offset_km = point_to_segment_km(
-        origin_lat,
-        origin_lng,
-        trip.origin_lat,
-        trip.origin_lng,
-        trip.dest_lat,
-        trip.dest_lng,
-    )
-    dest_offset_km = haversine_km(dest_lat, dest_lng, trip.dest_lat, trip.dest_lng)
+    t_olat = float(trip.get("origin_lat", 32.1109))
+    t_olng = float(trip.get("origin_lng", 76.5363))
+    t_dlat = float(trip.get("dest_lat", 32.1850))
+    t_dlng = float(trip.get("dest_lng", 76.3950))
+
+    pickup_offset_km = point_to_segment_km(origin_lat, origin_lng, t_olat, t_olng, t_dlat, t_dlng)
+    dest_offset_km = haversine_km(dest_lat, dest_lng, t_dlat, t_dlng)
     detour_km = round(min(15.0, pickup_offset_km + dest_offset_km * 0.35), 1)
 
-    # Give a realistic baseline detour for named corridor stops if exact coords overlap
-    if detour_km == 0.0 and trip.origin_landmark and origin_name.lower() != trip.origin_landmark.lower():
-        detour_km = round(min(trip.max_detour_km, 0.8 + (hash(trip.id.hex) % 9) * 0.1), 1)
+    landmark = str(trip.get("origin_landmark", ""))
+    if detour_km == 0.0 and landmark and origin_name.lower() != landmark.lower():
+        detour_km = round(min(float(trip.get("max_detour_km", 2.0)), 0.8 + (hash(trip["id"]) % 9) * 0.1), 1)
 
-    allowed_detour = min(trip.max_detour_km, max_detour_km)
+    allowed_detour = min(float(trip.get("max_detour_km", 2.0)), max_detour_km)
     if detour_km > allowed_detour:
         return None
 
-    corridor_len = max(1.0, haversine_km(trip.origin_lat, trip.origin_lng, trip.dest_lat, trip.dest_lng))
-    text_bonus = 6 if origin_name.strip().lower() in trip.origin_name.lower() else 0
-    dest_match = destination_name.strip().lower() in trip.destination_name.lower()
+    corridor_len = max(1.0, haversine_km(t_olat, t_olng, t_dlat, t_dlng))
+    text_bonus = 6 if origin_name.strip().lower() in str(trip.get("origin_name", "")).lower() else 0
+    dest_match = destination_name.strip().lower() in str(trip.get("destination_name", "")).lower()
     if not dest_match and dest_offset_km > 8.0:
         return None
 
     raw_overlap = 96 - (detour_km / max(corridor_len, 8.0)) * 42 + (text_bonus * 0.3)
     route_overlap_pct = int(max(60, min(99, round(raw_overlap))))
-
     time_compatibility_pct = int(max(55, min(100, round(100 - (diff_min / max(flex_limit, 1)) * 38))))
     detour_score = max(0.0, 100.0 - (detour_km / max(allowed_detour, 1.0)) * 45.0)
     match_score = int(
@@ -132,7 +121,7 @@ def score_trip_match(
         )
     )
 
-    saving = trip.estimated_saving_inr
+    saving = Decimal(str(trip.get("estimated_saving_inr", "42.00")))
     explanation = (
         f"Recommended because your routes overlap by {route_overlap_pct}% "
         f"and departure times are only {diff_min} minute{'s' if diff_min != 1 else ''} apart."
@@ -150,9 +139,9 @@ def score_trip_match(
 
 
 async def search_matches(
-    db: AsyncSession,
+    store: StoreProtocol,
     *,
-    current_user: User,
+    current_user: dict[str, Any],
     origin_name: str,
     destination_name: str,
     origin_lat: float,
@@ -165,24 +154,20 @@ async def search_matches(
     vehicle_type: str | None = None,
 ) -> list[MatchCardOut]:
     """Return sorted compatible upcoming trips for a student commuter."""
-    stmt = (
-        select(Trip)
-        .where(
-            Trip.status == TripStatus.UPCOMING.value,
-            Trip.available_seats >= 1,
-            Trip.driver_id != current_user.id,
-        )
-        .order_by(Trip.departure_at.asc())
-    )
-    if ac_only:
-        stmt = stmt.where(Trip.has_ac.is_(True))
-    if vehicle_type in ("car", "bike"):
-        stmt = stmt.where(Trip.vehicle_type == vehicle_type)
+    upcoming_trips = await store.query_eq("trips", "status", "upcoming")
+    users_by_id = {u["id"]: u for u in await store.list_all("users")}
 
-    trips = (await db.execute(stmt)).scalars().all()
     results: list[MatchCardOut] = []
+    for trip in upcoming_trips:
+        if int(trip.get("available_seats", 0)) < 1:
+            continue
+        if trip.get("driver_id") == current_user["id"]:
+            continue
+        if ac_only and not trip.get("has_ac", False):
+            continue
+        if vehicle_type in ("car", "bike") and trip.get("vehicle_type") != vehicle_type:
+            continue
 
-    for trip in trips:
         evaluated = score_trip_match(
             trip,
             origin_name=origin_name,
@@ -197,32 +182,36 @@ async def search_matches(
         if evaluated is None:
             continue
 
-        driver = trip.driver
+        driver = users_by_id.get(trip["driver_id"])
+        if driver is None:
+            continue
+
+        dep_dt = parse_dt(trip["departure_at"])
         results.append(
             MatchCardOut(
-                trip_id=trip.id,
+                trip_id=trip["id"],
                 driver=DriverSummary(
-                    id=driver.id,
-                    full_name=driver.full_name,
-                    initials=driver.initials,
-                    campus_name=driver.campus_name,
-                    is_verified=driver.is_verified,
-                    avatar_tone=driver.avatar_tone,
-                    shared_trips_count=driver.shared_trips_count,
+                    id=driver["id"],
+                    full_name=driver["full_name"],
+                    initials=driver["initials"],
+                    campus_name=driver["campus_name"],
+                    is_verified=bool(driver.get("is_verified", True)),
+                    avatar_tone=driver.get("avatar_tone", "green"),
+                    shared_trips_count=int(driver.get("shared_trips_count", 0)),
                 ),
-                origin_name=trip.origin_name,
-                destination_name=trip.destination_name,
-                departure_at=trip.departure_at,
-                departure_label=format_time_label(trip.departure_at),
+                origin_name=trip["origin_name"],
+                destination_name=trip["destination_name"],
+                departure_at=dep_dt,
+                departure_label=format_time_label(dep_dt),
                 match_score=evaluated.match_score,
                 route_overlap_pct=evaluated.route_overlap_pct,
                 time_compatibility_pct=evaluated.time_compatibility_pct,
                 time_diff_minutes=evaluated.time_diff_minutes,
                 detour_km=evaluated.detour_km,
-                available_seats=trip.available_seats,
-                total_seats=trip.total_seats,
-                has_ac=trip.has_ac,
-                vehicle_type=trip.vehicle_type,
+                available_seats=int(trip["available_seats"]),
+                total_seats=int(trip["total_seats"]),
+                has_ac=bool(trip.get("has_ac", True)),
+                vehicle_type=trip.get("vehicle_type", "car"),
                 estimated_saving_inr=evaluated.estimated_saving_inr,
                 explanation=evaluated.explanation,
             )

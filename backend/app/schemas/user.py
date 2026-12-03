@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import time
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class VehicleOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
+    id: str
     vehicle_type: str
     label: str
     registration_number: str | None = None
@@ -62,7 +61,7 @@ class CommutePreferenceUpdate(BaseModel):
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
+    id: str
     firebase_uid: str | None = None
     full_name: str
     initials: str

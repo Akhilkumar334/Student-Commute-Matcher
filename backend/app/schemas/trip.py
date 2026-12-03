@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 from decimal import Decimal
 
@@ -10,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class DriverSummary(BaseModel):
-    id: uuid.UUID
+    id: str
     full_name: str
     initials: str
     campus_name: str
@@ -20,7 +19,7 @@ class DriverSummary(BaseModel):
 
 
 class MatchCardOut(BaseModel):
-    trip_id: uuid.UUID
+    trip_id: str
     driver: DriverSummary
     origin_name: str
     destination_name: str
@@ -57,14 +56,14 @@ class TripCreate(BaseModel):
 
 
 class PassengerChip(BaseModel):
-    id: uuid.UUID
+    id: str
     full_name: str
     initials: str
     status: str
 
 
 class RideRequestCreate(BaseModel):
-    trip_id: uuid.UUID
+    trip_id: str
     pickup_name: str = Field(default="Palampur", max_length=120)
     pickup_lat: float = 32.1109
     pickup_lng: float = 76.5363
@@ -74,9 +73,9 @@ class RideRequestCreate(BaseModel):
 class RideRequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
-    trip_id: uuid.UUID
-    passenger_id: uuid.UUID
+    id: str
+    trip_id: str
+    passenger_id: str
     pickup_name: str
     dropoff_name: str
     match_score: int
@@ -85,13 +84,13 @@ class RideRequestOut(BaseModel):
     detour_km: float
     estimated_saving_inr: Decimal
     status: str
-    reassigned_from_trip_id: uuid.UUID | None = None
+    reassigned_from_trip_id: str | None = None
     created_at: datetime
 
 
 class TripTimelineItem(BaseModel):
-    id: uuid.UUID
-    role: str  # "driver" | "passenger"
+    id: str
+    role: str
     driver: DriverSummary
     origin_name: str
     origin_landmark: str
@@ -103,7 +102,7 @@ class TripTimelineItem(BaseModel):
     vehicle_type: str
     has_ac: bool
     status: str
-    request_id: uuid.UUID | None = None
+    request_id: str | None = None
     request_status: str | None = None
     match_score: int | None = None
     estimated_saving_inr: Decimal
@@ -119,8 +118,8 @@ class TripsListResponse(BaseModel):
 
 
 class IncomingRideRequestItem(BaseModel):
-    id: uuid.UUID
-    trip_id: uuid.UUID
+    id: str
+    trip_id: str
     requester_name: str
     requester_initials: str
     requester_tone: str

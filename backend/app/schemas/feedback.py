@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class FeedbackCreate(BaseModel):
-    trip_id: uuid.UUID
+    trip_id: str
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="", max_length=500)
     is_negative_report: bool = False
@@ -19,10 +18,10 @@ class FeedbackCreate(BaseModel):
 class FeedbackOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
-    trip_id: uuid.UUID
-    driver_id: uuid.UUID
-    passenger_id: uuid.UUID
+    id: str
+    trip_id: str
+    driver_id: str
+    passenger_id: str
     passenger_name: str = "Student"
     passenger_initials: str = "ST"
     rating: int
@@ -33,7 +32,7 @@ class FeedbackOut(BaseModel):
 
 
 class DriverProfileOut(BaseModel):
-    id: uuid.UUID
+    id: str
     full_name: str
     initials: str
     campus_name: str

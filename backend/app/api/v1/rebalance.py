@@ -1,12 +1,10 @@
 """Trip disruption rebalancing and notification endpoints."""
 
-import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
-from app.models import Notification, User
+from app.core.store import StoreProtocol, get_store
 from app.schemas.rebalance import (
     NotificationOut,
     RebalanceAcceptRequest,
@@ -24,28 +22,28 @@ router = APIRouter(prefix="/rebalance", tags=["rebalance"])
 
 @router.get("/events", response_model=list[RebalanceEventOut])
 async def get_rebalance_events(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
 ) -> list[RebalanceEventOut]:
     """List pending and completed disruption rebalance events for the current student."""
-    return await list_rebalance_events(db, current_user)
+    return await list_rebalance_events(store, current_user)
 
 
 @router.post("/events/{event_id}/accept", response_model=RebalanceEventOut)
 async def accept_rebalance(
-    event_id: uuid.UUID,
+    event_id: str,
     payload: RebalanceAcceptRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
 ) -> RebalanceEventOut:
     """Accept an alternate trip from a rebalance event and atomically reassign the seat."""
-    return await accept_rebalance_event(db, current_user, event_id, payload.selected_trip_id)
+    return await accept_rebalance_event(store, current_user, event_id, payload.selected_trip_id)
 
 
 @router.get("/notifications", response_model=list[NotificationOut])
 async def get_notifications(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> list[Notification]:
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
+) -> list[dict[str, Any]]:
     """List notifications for the header bell icon."""
-    return await list_notifications(db, current_user)
+    return await list_notifications(store, current_user)

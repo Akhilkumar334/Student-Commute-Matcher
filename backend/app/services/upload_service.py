@@ -17,7 +17,7 @@ async def save_verification_upload(
     file: UploadFile,
     *,
     subdir: str,
-    user_id: uuid.UUID,
+    user_id: str,
     prefix: str,
 ) -> str:
     """Validate and save an uploaded verification file locally under `uploads/<subdir>/`.

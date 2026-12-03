@@ -1,4 +1,4 @@
-"""Firebase Admin SDK initialization and token verification."""
+"""Firebase Admin SDK initialization, Auth token verification, and Firestore client."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 import firebase_admin
 from fastapi import HTTPException, status
 from firebase_admin import auth as firebase_auth
-from firebase_admin import credentials
+from firebase_admin import credentials, firestore
 
 from app.core.config import get_settings
 
@@ -29,7 +29,7 @@ class FirebaseIdentity:
 _firebase_initialized = False
 
 
-def _ensure_firebase_app() -> None:
+def ensure_firebase_app() -> None:
     """Initialize the default Firebase Admin app once if credentials are available."""
     global _firebase_initialized
     if _firebase_initialized or firebase_admin._apps:
@@ -38,7 +38,7 @@ def _ensure_firebase_app() -> None:
 
     settings = get_settings()
     cred = None
-    raw_cred = settings.FIREBASE_CREDENTIALS_JSON.strip()
+    raw_cred = settings.service_account_raw
     if raw_cred:
         if raw_cred.startswith("{"):
             cred = credentials.Certificate(json.loads(raw_cred))
@@ -51,6 +51,12 @@ def _ensure_firebase_app() -> None:
     else:
         firebase_admin.initialize_app(options=options)
     _firebase_initialized = True
+
+
+def get_firestore_client():
+    """Return a synchronous Firestore client bound to the initialized Firebase app."""
+    ensure_firebase_app()
+    return firestore.client()
 
 
 def _parse_dev_token(token: str) -> FirebaseIdentity | None:
@@ -92,7 +98,7 @@ async def verify_firebase_token(token: str) -> FirebaseIdentity:
             return dev_identity
 
     try:
-        _ensure_firebase_app()
+        ensure_firebase_app()
         decoded = await asyncio.to_thread(firebase_auth.verify_id_token, token)
     except Exception as exc:
         raise HTTPException(
@@ -105,7 +111,13 @@ async def verify_firebase_token(token: str) -> FirebaseIdentity:
         if isinstance(decoded.get("firebase"), dict)
         else "firebase"
     )
-    provider = "google" if "google" in sign_in_provider else "phone" if "phone" in sign_in_provider else sign_in_provider
+    provider = (
+        "google"
+        if "google" in sign_in_provider
+        else "phone"
+        if "phone" in sign_in_provider
+        else sign_in_provider
+    )
 
     return FirebaseIdentity(
         uid=decoded["uid"],

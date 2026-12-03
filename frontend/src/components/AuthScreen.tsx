@@ -328,8 +328,10 @@ export default function AuthScreen({ onAuthenticate }: AuthScreenProps) {
     setPhoneError("");
     setLoading(true);
     try {
-      await authenticateWithGoogle();
-      await onAuthenticate("google");
+      const token = await authenticateWithGoogle();
+      if (token) {
+        await onAuthenticate("google");
+      }
     } catch (err) {
       setPhoneError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {

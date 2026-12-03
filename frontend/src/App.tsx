@@ -13,7 +13,13 @@ import OfferVerificationPopup from "./components/OfferVerificationPopup";
 import ProfileAndVerification from "./components/ProfileAndVerification";
 import { RideRequestsPage } from "./components/ProviderRequests";
 import { Button, Icon, MatchRing, type IconName } from "./components/ui";
-import { getStoredToken, logoutSession } from "./lib/firebase";
+import {
+  completeRedirectSignIn,
+  getFreshAuthToken,
+  getStoredToken,
+  logoutSession,
+  stripOuterQuotes,
+} from "./lib/firebase";
 import type {
   HomeDashboardOut,
   IncomingRequestsResponse,
@@ -65,8 +71,34 @@ const navItems = [
     icon: "inbox" as IconName,
   },
   { id: "trips", label: "My Trips", short: "Trips", icon: "calendar" as IconName },
-  { id: "admin", label: "Admin", short: "Admin", icon: "shield" as IconName },
 ];
+
+const ADMIN_IDENTIFIERS = new Set(
+  [
+    stripOuterQuotes(import.meta.env.VITE_ADMIN_IDS),
+    stripOuterQuotes(import.meta.env.VITE_ADMIN_EMAILS),
+  ]
+    .join(",")
+    .split(",")
+    .map((v) => stripOuterQuotes(v).toLowerCase())
+    .filter(Boolean)
+);
+
+function isAdminUser(account: UserOut | null): boolean {
+  if (!account) return false;
+  if (ADMIN_IDENTIFIERS.size > 0) {
+    const candidates = [account.id, account.firebase_uid, account.email];
+    return candidates.some(
+      (val) => typeof val === "string" && ADMIN_IDENTIFIERS.has(val.trim().toLowerCase())
+    );
+  }
+  return account.role === "admin";
+}
+
+function isAdminPath(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname.replace(/\/+$/, "") === "/admin";
+}
 
 const DEPARTURE_SLOTS = ["07:45", "08:00", "08:15", "08:30", "09:00"];
 
@@ -87,7 +119,7 @@ const PREVIEW_USER: UserOut = {
   academic_year: "3rd Year",
   bio: "Daily morning commuter along Palampur - RBU corridor.",
   profession: "student",
-  role: "admin",
+  role: "user",
   student_id_number: "RBU2023CS014",
   student_verification_status: "unverified",
   driving_license_number: "",
@@ -2070,12 +2102,13 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(() =>
     Boolean(getStoredToken())
   );
-  const [active, setActive] = useState("home");
+  const [active, setActive] = useState(() => (isAdminPath() ? "admin" : "home"));
   const [offerOpen, setOfferOpen] = useState(false);
   const [verifyPopupOpen, setVerifyPopupOpen] = useState(false);
   const [rebalanceOpen, setRebalanceOpen] = useState(false);
   const [feedbackTrip, setFeedbackTrip] = useState<TripTimelineItem | null>(null);
   const [toast, setToast] = useState("");
+  const isAdmin = isAdminUser(user);
 
   const [dashboard, setDashboard] = useState<HomeDashboardOut | null>(null);
   const [matches, setMatches] = useState<MatchCardOut[]>(PREVIEW_MATCHES);
@@ -2176,27 +2209,56 @@ export default function App() {
   );
 
   useEffect(() => {
-    const existingToken = getStoredToken();
-    if (!existingToken) {
-      setAuthChecking(false);
-      return;
-    }
-    api
-      .getMe()
-      .then(async (u) => {
-        setBackendConnected(true);
-        setUser(u);
-        await hydrateWorkspace(u);
-      })
-      .catch(() => {
-        if (existingToken.startsWith("dev:")) {
-          setBackendConnected(false);
-          setUser(PREVIEW_USER);
-        } else {
-          void logoutSession();
+    let activeMount = true;
+    (async () => {
+      try {
+        const redirectMethod = await completeRedirectSignIn().catch(() => null);
+        if (redirectMethod && activeMount) {
+          try {
+            const synced = await api.syncSession();
+            if (!activeMount) return;
+            setBackendConnected(true);
+            setUser(synced);
+            await hydrateWorkspace(synced);
+            notify(
+              redirectMethod === "google"
+                ? `Signed in as ${synced.full_name}`
+                : `Signed in via Phone (${synced.full_name})`
+            );
+          } catch {
+            if (!activeMount) return;
+            setBackendConnected(false);
+            setUser(PREVIEW_USER);
+          }
+          return;
         }
-      })
-      .finally(() => setAuthChecking(false));
+
+        const existingToken = await getFreshAuthToken();
+        if (!existingToken) return;
+
+        try {
+          const u = await api.getMe();
+          if (!activeMount) return;
+          setBackendConnected(true);
+          setUser(u);
+          await hydrateWorkspace(u);
+        } catch {
+          if (!activeMount) return;
+          if (existingToken.startsWith("dev:")) {
+            setBackendConnected(false);
+            setUser(PREVIEW_USER);
+          } else {
+            void logoutSession();
+          }
+        }
+      } finally {
+        if (activeMount) setAuthChecking(false);
+      }
+    })();
+
+    return () => {
+      activeMount = false;
+    };
   }, [hydrateWorkspace]);
 
   const handleAuthenticate = async (method: "google" | "phone") => {
@@ -2527,9 +2589,49 @@ export default function App() {
     notify("Feedback submitted — thank you for rating your ride");
   };
 
+  useEffect(() => {
+    const onPopState = () => {
+      setActive(isAdminPath() ? "admin" : "home");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (authChecking || !user) return;
+    if (active === "admin" && !isAdmin) {
+      if (isAdminPath()) {
+        window.history.replaceState(null, "", "/");
+      }
+      setActive("home");
+      notify("Admin access is restricted to authorized accounts.");
+    }
+  }, [active, authChecking, isAdmin, user]);
+
+  const navigateTo = useCallback((id: string) => {
+    if (id === "admin") {
+      if (!isAdmin) {
+        if (isAdminPath()) {
+          window.history.replaceState(null, "", "/");
+        }
+        setActive("home");
+        return;
+      }
+      if (!isAdminPath()) {
+        window.history.pushState(null, "", "/admin");
+      }
+      setActive("admin");
+      return;
+    }
+    if (isAdminPath()) {
+      window.history.pushState(null, "", "/");
+    }
+    setActive(id);
+  }, [isAdmin]);
+
   const navigate = (id: string) => {
     if (id === "offer") setOfferOpen(true);
-    else setActive(id);
+    else navigateTo(id);
   };
 
   if (authChecking) {
@@ -2567,7 +2669,7 @@ export default function App() {
       />
       {active === "home" && (
         <Home
-          setActive={setActive}
+          setActive={navigateTo}
           openOffer={() => setOfferOpen(true)}
           dashboard={dashboard}
           user={user}
@@ -2620,13 +2722,13 @@ export default function App() {
           offeredRides={offeredRides}
           rideRequests={rideRequests}
           openOffer={() => setOfferOpen(true)}
-          onManageRequests={() => setActive("requests")}
+          onManageRequests={() => navigateTo("requests")}
           onCancelTrip={(id) => void handleCancelTrip(id)}
           onCompleteTrip={(id) => void handleCompleteTrip(id)}
           onRateTrip={(trip) => setFeedbackTrip(trip)}
         />
       )}
-      {active === "admin" && (
+      {active === "admin" && isAdmin && (
         <AdminDashboard
           backendConnected={backendConnected}
           currentUser={user}
@@ -2648,7 +2750,7 @@ export default function App() {
         <OfferDrawer
           close={() => setOfferOpen(false)}
           user={user}
-          onGoVerify={() => setActive("profile")}
+          onGoVerify={() => navigateTo("profile")}
           pickup={pickup}
           dropoff={dropoff}
           onChangePickup={setPickup}

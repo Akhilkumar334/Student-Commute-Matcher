@@ -1,6 +1,4 @@
-"""FastAPI application entrypoint for CommuteX."""
-
-from contextlib import asynccontextmanager
+"""FastAPI application entrypoint for CommuteX (Firebase + Vercel)."""
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,24 +6,14 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import api_router
 from app.core.config import UPLOAD_ROOT, get_settings
-from app.core.database import engine
 
 settings = get_settings()
 UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
 
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    """Dispose SQLAlchemy async pool cleanly on shutdown."""
-    yield
-    await engine.dispose()
-
-
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.1.0",
-    description="Backend API for Student Commute Matcher (CommuteX)",
-    lifespan=lifespan,
+    version="0.2.0",
+    description="Backend API for Student Commute Matcher (CommuteX) powered by Firebase + Vercel",
 )
 
 app.add_middleware(
