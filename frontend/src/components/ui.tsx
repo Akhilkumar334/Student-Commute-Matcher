@@ -152,7 +152,7 @@ export function Button({
   onClick?: () => void;
   disabled?: boolean;
   className?: string;
-  type?: "button" | "submit";
+  type?: "button" | "submit" | "reset";
 }) {
   return (
     <button
