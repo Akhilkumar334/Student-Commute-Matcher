@@ -28,10 +28,13 @@ import type {
   HomeDashboardOut,
   IncomingRequestsResponse,
   MatchCardOut,
+  PricingBreakdownOut,
   RebalanceEventOut,
+  TerrainType,
   TripsListResponse,
   TripTimelineItem,
   UserOut,
+  WeatherCondition,
 } from "./types/api";
 import {
   getFilledSeats,
@@ -1130,6 +1133,8 @@ function Trips({
   openOffer,
   onManageRequests,
   onCancelTrip,
+  onCancelBooking,
+  onLogProgress,
   onCompleteTrip,
   onRateTrip,
 }: {
@@ -1139,6 +1144,8 @@ function Trips({
   openOffer: () => void;
   onManageRequests: () => void;
   onCancelTrip: (tripId: string) => void;
+  onCancelBooking: (tripId: string, requestId: string) => void;
+  onLogProgress: (tripId: string, nextKm: number) => void;
   onCompleteTrip: (tripId: string) => void;
   onRateTrip: (trip: TripTimelineItem) => void;
 }) {
@@ -1255,10 +1262,18 @@ function Trips({
             </strong>
           </div>
 
-          {item.role === "driver" && item.status === "upcoming" ? (
-            <div style={{ display: "flex", gap: "6px" }}>
+          {item.role === "driver" && (item.status === "upcoming" || item.status === "active") ? (
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               <Button variant="text" onClick={onManageRequests}>
                 Requests
+              </Button>
+              <Button
+                variant="text"
+                onClick={() =>
+                  onLogProgress(item.id, Number(((item.distance_traveled_km ?? 0) + 1.5).toFixed(1)))
+                }
+              >
+                +1.5 km ({(item.distance_traveled_km ?? 0).toFixed(1)} km)
               </Button>
               <Button variant="text" onClick={() => onCompleteTrip(item.id)}>
                 Done
@@ -1289,15 +1304,25 @@ function Trips({
             <span>
               Route: <strong>{item.origin_name}</strong> to{" "}
               <strong>{item.destination_name}</strong> · {item.available_seats}{" "}
-              seat(s) left
+              seat(s) left · Traveled {(item.distance_traveled_km ?? 0).toFixed(1)} km
             </span>
-            <button
-              type="button"
-              className="cx-cancel-trip-btn"
-              onClick={() => onCancelTrip(item.id)}
-            >
-              Cancel Trip
-            </button>
+            {item.role === "passenger" && item.request_id ? (
+              <button
+                type="button"
+                className="cx-cancel-trip-btn"
+                onClick={() => onCancelBooking(item.id, item.request_id!)}
+              >
+                Cancel Booking
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="cx-cancel-trip-btn"
+                onClick={() => onCancelTrip(item.id)}
+              >
+                Cancel Trip
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1448,9 +1473,84 @@ function Trips({
   );
 }
 
+function computeOfflinePricingQuote(
+  pickup: MapLocation,
+  dropoff: MapLocation,
+  vehicleType: "car" | "bike",
+  hasAc: boolean,
+  terrainOverride: TerrainType | null,
+  weatherOverride: WeatherCondition | null
+): PricingBreakdownOut {
+  const terrainMultMap: Record<TerrainType, number> = {
+    plain: 1.0,
+    semi_hilly: 1.15,
+    hilly: 1.3,
+    steep_mountain: 1.45,
+  };
+  const weatherMultMap: Record<WeatherCondition, number> = {
+    clear: 1.0,
+    cloudy: 1.05,
+    fog: 1.2,
+    rain: 1.25,
+    heavy_rain: 1.4,
+  };
+  const midLat = (pickup.lat + dropoff.lat) / 2;
+  const midLng = (pickup.lng + dropoff.lng) / 2;
+  const detectedTerrain: TerrainType =
+    terrainOverride ??
+    (midLat >= 32.115 && midLng >= 76.46
+      ? "hilly"
+      : midLat >= 32.0 && midLng >= 76.1
+        ? "semi_hilly"
+        : "plain");
+  const weather: WeatherCondition = weatherOverride ?? "clear";
+  const rawDist = haversineRoadKm(pickup, dropoff);
+  const distanceKm = Math.max(2.0, Number((rawDist * (detectedTerrain === "plain" ? 1.15 : 1.25)).toFixed(1)));
+  const distanceTier = distanceKm <= 5 ? "short" : distanceKm <= 20 ? "medium" : "long";
+  const baseFare = vehicleType === "bike" ? 10 : 20;
+  const perKmRate =
+    vehicleType === "bike"
+      ? distanceTier === "short"
+        ? 7
+        : distanceTier === "medium"
+          ? 6
+          : 5.25
+      : distanceTier === "short"
+        ? 10
+        : distanceTier === "medium"
+          ? 8.5
+          : 7.25;
+  const acSurcharge = vehicleType === "car" && hasAc ? Number((distanceKm * 1.0).toFixed(2)) : 0;
+  const rawTotal =
+    (baseFare + distanceKm * perKmRate + acSurcharge) *
+    terrainMultMap[detectedTerrain] *
+    weatherMultMap[weather];
+  const minFloor = vehicleType === "bike" ? 15 : 25;
+  const round5 = (n: number, minVal: number) => Math.max(minVal, Math.round(n / 5) * 5);
+  const rec = round5(rawTotal, minFloor);
+  return {
+    vehicle_type: vehicleType,
+    distance_km: distanceKm,
+    distance_tier: distanceTier,
+    base_fare_inr: baseFare,
+    per_km_rate_inr: perKmRate,
+    ac_surcharge_inr: acSurcharge,
+    terrain_type: detectedTerrain,
+    terrain_multiplier: terrainMultMap[detectedTerrain],
+    weather_condition: weather,
+    weather_multiplier: weatherMultMap[weather],
+    weather_source: weatherOverride ? "selected" : "fallback",
+    recommended_fare_inr: rec,
+    min_allowed_fare_inr: round5(rec * 0.8, 10),
+    max_allowed_fare_inr: round5(rec * 1.2, rec),
+    formula_summary: `${vehicleType.toUpperCase()}: Rs ${baseFare} base + ${distanceKm} km x Rs ${perKmRate}/km x ${terrainMultMap[detectedTerrain]} (${detectedTerrain}) x ${weatherMultMap[weather]} (${weather})`,
+  };
+}
+
 function OfferDrawer({
   close,
   user,
+  backendConnected,
   onGoVerify,
   pickup,
   dropoff,
@@ -1460,6 +1560,7 @@ function OfferDrawer({
 }: {
   close: () => void;
   user: UserOut;
+  backendConnected: boolean;
   onGoVerify: () => void;
   pickup: MapLocation;
   dropoff: MapLocation;
@@ -1468,14 +1569,20 @@ function OfferDrawer({
   onPublish: (payload: {
     origin_name: string;
     origin_landmark: string;
+    origin_lat?: number;
+    origin_lng?: number;
     destination_name: string;
     destination_gate: string;
+    dest_lat?: number;
+    dest_lng?: number;
     departure_at: string;
     vehicle_type: "car" | "bike";
     total_seats: number;
     max_detour_km: number;
     pickup_flexibility_min: number;
     has_ac: boolean;
+    terrain_override?: TerrainType | null;
+    weather_override?: WeatherCondition | null;
     fare_inr: number;
   }) => Promise<void>;
 }) {
@@ -1486,11 +1593,59 @@ function OfferDrawer({
   const [timeStr, setTimeStr] = useState("08:00");
   const [vehicleType, setVehicleType] = useState<"car" | "bike">("car");
   const [seats, setSeats] = useState(2);
-  const [fareInr, setFareInr] = useState(50);
+  const [terrainOverride, setTerrainOverride] = useState<TerrainType | null>(null);
+  const [weatherOverride, setWeatherOverride] = useState<WeatherCondition | null>(null);
+  const [quote, setQuote] = useState<PricingBreakdownOut>(() =>
+    computeOfflinePricingQuote(pickup, dropoff, "car", true, null, null)
+  );
+  const [fareInr, setFareInr] = useState(() =>
+    Number(computeOfflinePricingQuote(pickup, dropoff, "car", true, null, null).recommended_fare_inr)
+  );
   const [maxDetour, setMaxDetour] = useState(2);
   const [flexibility, setFlexibility] = useState(10);
   const [hasAc, setHasAc] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let activeReq = true;
+    const offline = computeOfflinePricingQuote(
+      pickup,
+      dropoff,
+      vehicleType,
+      hasAc,
+      terrainOverride,
+      weatherOverride
+    );
+    if (!backendConnected) {
+      setQuote(offline);
+      setFareInr(Number(offline.recommended_fare_inr));
+      return;
+    }
+    api
+      .getPricingQuote({
+        origin_lat: pickup.lat,
+        origin_lng: pickup.lng,
+        dest_lat: dropoff.lat,
+        dest_lng: dropoff.lng,
+        vehicle_type: vehicleType,
+        has_ac: vehicleType === "car" ? hasAc : false,
+        terrain_override: terrainOverride,
+        weather_override: weatherOverride,
+      })
+      .then((res) => {
+        if (!activeReq) return;
+        setQuote(res);
+        setFareInr(Number(res.recommended_fare_inr));
+      })
+      .catch(() => {
+        if (!activeReq) return;
+        setQuote(offline);
+        setFareInr(Number(offline.recommended_fare_inr));
+      });
+    return () => {
+      activeReq = false;
+    };
+  }, [backendConnected, pickup, dropoff, vehicleType, hasAc, terrainOverride, weatherOverride]);
 
   const handleVehicleSelect = (type: "car" | "bike") => {
     setVehicleType(type);
@@ -1509,14 +1664,20 @@ function OfferDrawer({
       await onPublish({
         origin_name: pickup.name,
         origin_landmark: pickup.subtitle,
+        origin_lat: pickup.lat,
+        origin_lng: pickup.lng,
         destination_name: dropoff.name,
         destination_gate: dropoff.subtitle,
+        dest_lat: dropoff.lat,
+        dest_lng: dropoff.lng,
         departure_at: departureIso,
         vehicle_type: vehicleType,
         total_seats: seats,
         max_detour_km: maxDetour,
         pickup_flexibility_min: flexibility,
         has_ac: hasAc,
+        terrain_override: terrainOverride,
+        weather_override: weatherOverride,
         fare_inr: fareInr,
       });
     } finally {
@@ -1525,6 +1686,10 @@ function OfferDrawer({
   };
 
   const maxAllowedSeats = vehicleType === "bike" ? 1 : 4;
+  const minFare = Number(quote.min_allowed_fare_inr);
+  const maxFare = Number(quote.max_allowed_fare_inr);
+  const walletBalance = Number(user.wallet_balance_inr ?? 0);
+  const needsSecurityDeposit = backendConnected && walletBalance < 200;
 
   return (
     <div className="overlay" onMouseDown={close}>
@@ -1680,20 +1845,75 @@ function OfferDrawer({
                   </span>
                 ))}
               </div>
+              <div className="pricing-quote-card">
+                <div className="pricing-quote-head">
+                  <div>
+                    <span className="eyebrow">DYNAMIC ROUTE PRICING</span>
+                    <strong>
+                      {quote.distance_km} km ({quote.distance_tier}) · Recommended Rs{" "}
+                      {Number(quote.recommended_fare_inr)}/seat
+                    </strong>
+                    <small>{quote.formula_summary}</small>
+                  </div>
+                </div>
+                <div className="pricing-selectors">
+                  <label>
+                    <span>TERRAIN</span>
+                    <select
+                      value={terrainOverride ?? ""}
+                      onChange={(e) =>
+                        setTerrainOverride(
+                          (e.target.value || null) as TerrainType | null
+                        )
+                      }
+                    >
+                      <option value="">Auto ({quote.terrain_type.replace("_", " ")})</option>
+                      <option value="plain">Plain (1.00x)</option>
+                      <option value="semi_hilly">Semi-Hilly (1.15x)</option>
+                      <option value="hilly">Hilly (1.30x)</option>
+                      <option value="steep_mountain">Steep Mountain (1.45x)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>WEATHER</span>
+                    <select
+                      value={weatherOverride ?? ""}
+                      onChange={(e) =>
+                        setWeatherOverride(
+                          (e.target.value || null) as WeatherCondition | null
+                        )
+                      }
+                    >
+                      <option value="">
+                        Auto ({quote.weather_condition.replace("_", " ")}, {quote.weather_source})
+                      </option>
+                      <option value="clear">Clear (1.00x)</option>
+                      <option value="cloudy">Cloudy (1.05x)</option>
+                      <option value="fog">Fog (1.20x)</option>
+                      <option value="rain">Rain (1.25x)</option>
+                      <option value="heavy_rain">Heavy Rain (1.40x)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
               <div className="fare-input-box">
                 <div>
-                  <span>RIDE FARE PER SEAT (₹)</span>
-                  <small>Exact amount passengers will pay per seat (no hidden fees)</small>
+                  <span>
+                    RIDE FARE PER SEAT (₹{minFare} – ₹{maxFare})
+                  </span>
+                  <small>Adjustable within +/-20% of dynamic rate (no hidden fees)</small>
                 </div>
                 <div className="fare-input-control">
                   <span>₹</span>
                   <input
                     type="number"
-                    min={0}
-                    max={5000}
+                    min={minFare}
+                    max={maxFare}
                     step={5}
                     value={fareInr}
-                    onChange={(e) => setFareInr(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) =>
+                      setFareInr(Math.min(maxFare, Math.max(minFare, Number(e.target.value))))
+                    }
                     aria-label="Ride fare per seat in rupees"
                   />
                 </div>
@@ -1795,11 +2015,31 @@ function OfferDrawer({
                 <span>
                   <strong>₹{seats * 42} potential passenger savings</strong>
                   <small>
-                    This trip could avoid an estimated {(seats * 2.4).toFixed(1)}{" "}
-                    kg CO₂.
+                    Dynamic pricing: {quote.formula_summary}. Estimated {(seats * 2.4).toFixed(1)} kg
+                    CO₂ avoided.
                   </small>
                 </span>
               </div>
+              {needsSecurityDeposit && (
+                <div className="wallet-lock-banner">
+                  <div>
+                    <strong>Security Wallet Deposit Required (Rs 200 min)</strong>
+                    <small>
+                      Current balance: Rs {walletBalance.toFixed(2)}. Top up your Driver Security
+                      Wallet before publishing rides.
+                    </small>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      close();
+                      onGoVerify();
+                    }}
+                  >
+                    Open Wallet
+                  </Button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -2447,11 +2687,20 @@ export default function App() {
       return;
     }
 
-    await api.createTrip(payload);
-    setOfferOpen(false);
-    notify("Trip published — matching students now");
-    if (user) {
-      await hydrateWorkspace(user);
+    try {
+      await api.createTrip(payload);
+      setOfferOpen(false);
+      notify("Trip published — matching students now");
+      if (user) {
+        await hydrateWorkspace(user);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not publish trip";
+      notify(msg);
+      if (msg.toLowerCase().includes("security wallet")) {
+        setOfferOpen(false);
+        navigateTo("profile");
+      }
     }
   };
 
@@ -2530,6 +2779,9 @@ export default function App() {
         prev.map((r) => (r.id === requestId ? { ...r, status: "rejected" } : r))
       );
       notify(`Declined ${target.requesterName}'s request`);
+      if (user) {
+        api.getMe().then(setUser).catch(() => {});
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not decline request");
     }
@@ -2584,10 +2836,64 @@ export default function App() {
           ? `Trip cancelled — ${events.length} passenger(s) queued for rebalancing`
           : "Trip cancelled"
       );
-      if (user) await hydrateWorkspace(user);
+      if (user) {
+        await Promise.all([hydrateWorkspace(user), api.getMe().then(setUser).catch(() => {})]);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to cancel trip");
     }
+  };
+
+  const handleCancelBooking = async (requestId: string) => {
+    if (!backendConnected) {
+      notify("Booking cancelled");
+      return;
+    }
+    try {
+      await api.cancelRideRequest(requestId);
+      notify("Booking cancelled — seats released");
+      if (user) {
+        await Promise.all([hydrateWorkspace(user), api.getMe().then(setUser).catch(() => {})]);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to cancel booking");
+    }
+  };
+
+  const handleLogProgress = async (tripId: string, nextKm: number) => {
+    if (!backendConnected) {
+      notify(`Logged ${nextKm} km traveled`);
+      return;
+    }
+    try {
+      await api.recordTripProgress(tripId, nextKm);
+      notify(`Updated ride distance to ${nextKm} km`);
+      if (user) await hydrateWorkspace(user);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not update distance progress");
+    }
+  };
+
+  const openTripCancelConfirm = async (tripId: string, requestId?: string) => {
+    let feeNote =
+      "Any confirmed passengers will be notified and queued for rebalancing.";
+    if (backendConnected) {
+      try {
+        const prev = await api.getCancellationPreview(tripId, requestId);
+        feeNote = prev.will_charge_fee
+          ? `Convenience Fee Warning: Rs ${Number(prev.fee_inr).toFixed(0)} will be deducted (${prev.trigger_reason}).`
+          : `No convenience fee applies yet (${prev.minutes_until_departure} min to departure, ${prev.distance_traveled_km.toFixed(1)} km traveled).`;
+      } catch {
+        // Ignore preview failure and proceed with standard confirmation
+      }
+    }
+    setConfirmAction({
+      title: requestId ? "Cancel This Booking?" : "Cancel This Trip?",
+      message: feeNote,
+      confirmLabel: requestId ? "Cancel Booking" : "Cancel Trip",
+      danger: true,
+      onConfirm: () => (requestId ? handleCancelBooking(requestId) : handleCancelTrip(tripId)),
+    });
   };
 
   const handleCompleteTrip = async (tripId: string) => {
@@ -2821,16 +3127,9 @@ export default function App() {
           rideRequests={rideRequests}
           openOffer={() => setOfferOpen(true)}
           onManageRequests={() => navigateTo("requests")}
-          onCancelTrip={(id) =>
-            setConfirmAction({
-              title: "Cancel This Trip?",
-              message:
-                "Are you sure you want to cancel this trip? Any confirmed passengers will be notified and queued for rebalancing.",
-              confirmLabel: "Cancel Trip",
-              danger: true,
-              onConfirm: () => handleCancelTrip(id),
-            })
-          }
+          onCancelTrip={(id) => void openTripCancelConfirm(id)}
+          onCancelBooking={(tripId, reqId) => void openTripCancelConfirm(tripId, reqId)}
+          onLogProgress={(tripId, nextKm) => void handleLogProgress(tripId, nextKm)}
           onCompleteTrip={(id) => void handleCompleteTrip(id)}
           onRateTrip={(trip) => setFeedbackTrip(trip)}
         />
@@ -2857,6 +3156,7 @@ export default function App() {
         <OfferDrawer
           close={() => setOfferOpen(false)}
           user={user}
+          backendConnected={backendConnected}
           onGoVerify={() => navigateTo("profile")}
           pickup={pickup}
           dropoff={dropoff}

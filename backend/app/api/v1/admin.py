@@ -20,7 +20,13 @@ from app.schemas.admin import (
 )
 from app.schemas.feedback import FeedbackOut
 from app.schemas.user import AdminModerationAction, AdminVerificationDecision, UserOut
+from app.schemas.wallet import (
+    AdminWalletAdjustRequest,
+    AdminWalletOverviewOut,
+    AdminWalletUserOut,
+)
 from app.services.auth_service import apply_effective_role, require_admin
+from app.services.wallet_service import admin_adjust_user_wallet, admin_wallet_overview
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -42,6 +48,7 @@ async def admin_overview(
     trips = await store.list_all("trips")
     bookings = await store.list_all("ride_feedbacks")  # just ensuring collection access
     ride_requests = await store.list_all("ride_requests")
+    wallet_txs = await store.list_all("wallet_transactions")
     feedbacks = bookings
 
     users_by_id = {u["id"]: u for u in users}
@@ -142,6 +149,18 @@ async def admin_overview(
         negative_reports=neg_reports,
         average_rating=avg_rating,
         total_fare_volume_inr=total_fare_volume,
+        total_wallet_security_inr=sum(
+            (max(Decimal("0.00"), Decimal(str(u.get("wallet_balance_inr", "0.00")))) for u in users),
+            Decimal("0.00"),
+        ),
+        total_convenience_fees_inr=sum(
+            (
+                abs(Decimal(str(t["amount_inr"])))
+                for t in wallet_txs
+                if t.get("type") in ("cancellation_fee_debit", "passenger_due")
+            ),
+            Decimal("0.00"),
+        ),
         recent_activities=activities[:10],
     )
 
@@ -455,6 +474,26 @@ async def admin_list_bookings(
     return out
 
 
+@router.get("/wallets", response_model=AdminWalletOverviewOut)
+async def admin_list_wallets(
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> AdminWalletOverviewOut:
+    """List all driver security wallets, passenger dues, and convenience fee ledger transactions."""
+    return await admin_wallet_overview(store)
+
+
+@router.post("/wallets/{user_id}/adjust", response_model=AdminWalletUserOut)
+async def admin_adjust_wallet(
+    user_id: str,
+    payload: AdminWalletAdjustRequest,
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> AdminWalletUserOut:
+    """Credit or adjust a user's virtual wallet with full audit logging."""
+    return await admin_adjust_user_wallet(store, user_id, payload)
+
+
 @router.patch("/bookings/{request_id}", response_model=dict[str, str])
 async def admin_update_booking_status(
     request_id: str,
@@ -508,3 +547,23 @@ async def admin_list_all_feedback(
         )
     out.sort(key=lambda item: item.created_at, reverse=True)
     return out
+
+
+@router.get("/wallets", response_model=AdminWalletOverviewOut)
+async def admin_list_wallets(
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> AdminWalletOverviewOut:
+    """List all driver security wallets, passenger dues, and convenience fee ledger transactions."""
+    return await admin_wallet_overview(store)
+
+
+@router.post("/wallets/{user_id}/adjust", response_model=AdminWalletUserOut)
+async def admin_adjust_wallet(
+    user_id: str,
+    payload: AdminWalletAdjustRequest,
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> AdminWalletUserOut:
+    """Credit or adjust a user's virtual wallet with full audit logging."""
+    return await admin_adjust_user_wallet(store, user_id, payload)

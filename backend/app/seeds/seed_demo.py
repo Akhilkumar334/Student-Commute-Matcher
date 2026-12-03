@@ -242,6 +242,11 @@ async def seed_demo_data(store: StoreProtocol) -> None:
     ]
     users_by_id = {u["id"]: u for u in users}
     for u in users:
+        u.setdefault(
+            "wallet_balance_inr",
+            "500.00" if u.get("driver_verification_status") == "verified" else "0.00",
+        )
+        u.setdefault("pending_dues_inr", "0.00")
         await store.set_doc("users", u["id"], u)
 
     aman_trip_id = str(uuid.uuid4())

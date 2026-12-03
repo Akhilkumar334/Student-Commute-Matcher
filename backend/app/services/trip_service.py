@@ -11,6 +11,7 @@ from fastapi import HTTPException, status
 from app.core.cache import public_stats_cache
 from app.core.constants import DEFAULT_DEST_LAT, DEFAULT_DEST_LNG
 from app.core.store import StoreProtocol, parse_dt, utc_now_iso
+from app.schemas.pricing import PricingBreakdownOut, PricingQuoteRequest
 from app.schemas.trip import (
     DriverSummary,
     IncomingRequestsResponse,
@@ -18,10 +19,18 @@ from app.schemas.trip import (
     PassengerChip,
     RideRequestCreate,
     TripCreate,
+    TripProgressUpdate,
     TripsListResponse,
     TripTimelineItem,
 )
-from app.services.matching_service import haversine_km, score_trip_match
+from app.services.matching_service import score_trip_match
+from app.services.pricing_service import get_pricing_quote
+from app.services.wallet_service import (
+    MIN_DRIVER_SECURITY_INR,
+    apply_driver_cancellation_fee,
+    apply_passenger_cancellation_fee,
+    is_driver_security_met,
+)
 
 
 def build_driver_summary_dict(driver: dict[str, Any]) -> dict[str, Any]:
@@ -85,10 +94,40 @@ async def create_trip(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only verified drivers can offer rides. Submit your driving licence and vehicle documents for verification.",
         )
-    distance_km = round(
-        max(3.5, haversine_km(payload.origin_lat, payload.origin_lng, payload.dest_lat, payload.dest_lng)),
-        1,
+
+    fresh_driver = await store.get_doc("users", driver["id"]) or driver
+    if not is_driver_security_met(fresh_driver):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=(
+                f"Drivers must maintain at least Rs {MIN_DRIVER_SECURITY_INR} in their Virtual "
+                "Security Wallet before offering rides."
+            ),
+        )
+
+    quote = await get_pricing_quote(
+        PricingQuoteRequest(
+            origin_lat=payload.origin_lat,
+            origin_lng=payload.origin_lng,
+            dest_lat=payload.dest_lat,
+            dest_lng=payload.dest_lng,
+            vehicle_type="bike" if payload.vehicle_type == "bike" else "car",
+            has_ac=payload.has_ac if payload.vehicle_type == "car" else False,
+            terrain_override=payload.terrain_override,
+            weather_override=payload.weather_override,
+        )
     )
+    chosen_fare = payload.fare_inr if payload.fare_inr is not None else quote.recommended_fare_inr
+    if chosen_fare < quote.min_allowed_fare_inr or chosen_fare > quote.max_allowed_fare_inr:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"Fare must be between Rs {quote.min_allowed_fare_inr} and Rs {quote.max_allowed_fare_inr} "
+                f"(within +/-20% of recommended Rs {quote.recommended_fare_inr})."
+            ),
+        )
+
+    distance_km = quote.distance_km
     saving_per_seat = Decimal(str(round(distance_km * 2.55, 2)))
     co2_kg = round(distance_km * 0.145, 2)
     seats = 1 if payload.vehicle_type == "bike" else payload.total_seats
@@ -97,7 +136,7 @@ async def create_trip(
     trip_doc: dict[str, Any] = {
         "id": trip_id,
         "driver_id": driver["id"],
-        "driver_summary": build_driver_summary_dict(driver),
+        "driver_summary": build_driver_summary_dict(fresh_driver),
         "origin_name": payload.origin_name,
         "origin_landmark": payload.origin_landmark,
         "origin_lat": payload.origin_lat,
@@ -118,7 +157,12 @@ async def create_trip(
         "has_ac": payload.has_ac if payload.vehicle_type == "car" else False,
         "vehicle_type": payload.vehicle_type,
         "is_paused": False,
-        "fare_inr": str(payload.fare_inr),
+        "fare_inr": str(chosen_fare),
+        "recommended_fare_inr": str(quote.recommended_fare_inr),
+        "terrain_type": quote.terrain_type,
+        "weather_condition": quote.weather_condition,
+        "pricing_breakdown": quote.model_dump(mode="json"),
+        "distance_traveled_km": 0.0,
         "estimated_distance_km": distance_km,
         "estimated_saving_inr": str(saving_per_seat),
         "estimated_co2_kg": co2_kg,
@@ -126,6 +170,29 @@ async def create_trip(
         "created_at": utc_now_iso(),
     }
     return await store.set_doc("trips", trip_id, trip_doc)
+
+
+async def update_trip_progress(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+    trip_id: str,
+    payload: TripProgressUpdate,
+) -> dict[str, Any]:
+    """Update live distance traveled by driver on an upcoming/active trip."""
+    trip = await store.get_doc("trips", trip_id)
+    if trip is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found")
+    if trip.get("driver_id") != driver["id"]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
+    if trip.get("status") not in ("upcoming", "active"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only upcoming or active trips can update distance progress",
+        )
+    updates: dict[str, Any] = {"distance_traveled_km": round(payload.distance_traveled_km, 2)}
+    if payload.distance_traveled_km > 0 and trip.get("status") == "upcoming":
+        updates["status"] = "active"
+    return await store.update_doc("trips", trip_id, updates)
 
 
 async def start_trip(
@@ -233,8 +300,19 @@ async def decline_ride_request(
     driver: dict[str, Any],
     request_id: str,
 ) -> dict[str, Any]:
-    """Decline a pending passenger request or remove an accepted passenger."""
-    return await store.decline_ride_request_tx(request_id=request_id, driver_id=driver["id"])
+    """Decline a pending passenger request or remove an accepted passenger (charges convenience fee if late or >=2.5 km)."""
+    req_before = await store.get_doc("ride_requests", request_id)
+    updated = await store.decline_ride_request_tx(request_id=request_id, driver_id=driver["id"])
+    if req_before and req_before.get("status") == "confirmed":
+        trip = await store.get_doc("trips", req_before["trip_id"])
+        if trip is not None:
+            await apply_driver_cancellation_fee(
+                store,
+                driver_id=driver["id"],
+                trip=trip,
+                affected_requests=[req_before],
+            )
+    return updated
 
 
 async def reopen_ride_request(
@@ -251,10 +329,21 @@ async def cancel_ride_request(
     passenger: dict[str, Any],
     request_id: str,
 ) -> dict[str, Any]:
-    """Withdraw a passenger's ride request and restore seat capacity if confirmed."""
-    return await store.cancel_ride_request_tx(
+    """Withdraw a passenger's ride request, restore seats, and apply convenience fee if late or >=2.5 km."""
+    req_before = await store.get_doc("ride_requests", request_id)
+    updated = await store.cancel_ride_request_tx(
         request_id=request_id, passenger_id=passenger["id"]
     )
+    if req_before and req_before.get("status") == "confirmed":
+        trip = await store.get_doc("trips", req_before["trip_id"])
+        if trip is not None:
+            await apply_passenger_cancellation_fee(
+                store,
+                passenger_id=passenger["id"],
+                trip=trip,
+                request_doc=req_before,
+            )
+    return updated
 
 
 async def complete_trip(
@@ -421,6 +510,12 @@ def _trip_to_timeline_item(
         has_ac=bool(trip.get("has_ac", True)),
         is_paused=bool(trip.get("is_paused", False)),
         fare_inr=Decimal(str(trip.get("fare_inr", "50.00"))),
+        pricing_breakdown=(
+            PricingBreakdownOut(**trip["pricing_breakdown"])
+            if isinstance(trip.get("pricing_breakdown"), dict)
+            else None
+        ),
+        distance_traveled_km=float(trip.get("distance_traveled_km", 0.0)),
         status=trip["status"],
         request_id=user_request["id"] if user_request else None,
         request_status=user_request["status"] if user_request else None,

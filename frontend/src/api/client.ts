@@ -10,6 +10,9 @@ import type {
   AdminFeedbackItemOut,
   AdminOverviewOut,
   AdminTripOut,
+  AdminWalletOverviewOut,
+  AdminWalletUserOut,
+  CancellationPreviewOut,
   CommutePreferenceOut,
   CommunityImpactOut,
   DriverProfileOut,
@@ -19,11 +22,15 @@ import type {
   IncomingRequestsResponse,
   MatchCardOut,
   NotificationOut,
+  PricingBreakdownOut,
   RebalanceEventOut,
+  TerrainType,
   TripCreatePayload,
   TripsListResponse,
   TripTimelineItem,
   UserOut,
+  WalletSummaryOut,
+  WeatherCondition,
 } from "../types/api";
 
 const API_BASE = (
@@ -269,6 +276,14 @@ export const api = {
   adminListAllFeedback: (onlyNegative = false) =>
     apiFetch<AdminFeedbackItemOut[]>(`/admin/feedback?only_negative=${onlyNegative}`),
 
+  adminListWallets: () => apiFetch<AdminWalletOverviewOut>("/admin/wallets"),
+
+  adminAdjustWallet: (userId: string, amount_inr: number, reason: string) =>
+    apiFetch<AdminWalletUserOut>(`/admin/wallets/${userId}/adjust`, {
+      method: "POST",
+      body: JSON.stringify({ amount_inr, reason }),
+    }),
+
   adminVerifyStudent: (userId: string, decision: "verified" | "rejected", reason?: string) =>
     apiFetch<UserOut>(`/admin/users/${userId}/verify-student`, {
       method: "POST",
@@ -380,6 +395,53 @@ export const api = {
     });
     invalidateCacheTags(["trips", "requests", "home", "impact", "me"]);
     return res;
+  },
+
+  recordTripProgress: async (tripId: string, distance_traveled_km: number) => {
+    const res = await apiFetch<{ id: string; status: string; distance_traveled_km: number }>(
+      `/trips/${tripId}/progress`,
+      {
+        method: "POST",
+        body: JSON.stringify({ distance_traveled_km }),
+      }
+    );
+    invalidateCacheTags(["trips", "requests"]);
+    return res;
+  },
+
+  getPricingQuote: (payload: {
+    origin_lat: number;
+    origin_lng: number;
+    dest_lat: number;
+    dest_lng: number;
+    vehicle_type: "car" | "bike";
+    has_ac: boolean;
+    terrain_override?: TerrainType | null;
+    weather_override?: WeatherCondition | null;
+  }) =>
+    apiFetch<PricingBreakdownOut>("/pricing/quote", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getMyWallet: () => apiFetch<WalletSummaryOut>("/wallet/me"),
+
+  topupWallet: async (
+    amount_inr: number,
+    payment_method: "upi" | "card" | "netbanking" = "upi"
+  ) => {
+    const res = await apiFetch<WalletSummaryOut>("/wallet/topup", {
+      method: "POST",
+      body: JSON.stringify({ amount_inr, payment_method }),
+    });
+    invalidateCacheTags(["me"]);
+    return res;
+  },
+
+  getCancellationPreview: (tripId: string, requestId?: string) => {
+    const params = new URLSearchParams({ trip_id: tripId });
+    if (requestId) params.set("request_id", requestId);
+    return apiFetch<CancellationPreviewOut>(`/wallet/cancellation-preview?${params.toString()}`);
   },
 
   requestRide: async (payload: {

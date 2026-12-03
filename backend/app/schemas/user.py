@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import time
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -100,6 +101,8 @@ class UserOut(BaseModel):
     negative_report_count: int = 0
     rating_avg: float = 0.0
     rating_count: int = 0
+    wallet_balance_inr: Decimal = Decimal("0.00")
+    pending_dues_inr: Decimal = Decimal("0.00")
     commute_preference: CommutePreferenceOut | None = None
     vehicles: list[VehicleOut] = Field(default_factory=list)
 

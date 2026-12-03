@@ -55,6 +55,8 @@ export interface UserOut {
   negative_report_count: number;
   rating_avg: number;
   rating_count: number;
+  wallet_balance_inr?: string | number;
+  pending_dues_inr?: string | number;
   commute_preference: CommutePreferenceOut | null;
   vehicles: VehicleOut[];
 }
@@ -124,6 +126,7 @@ export interface MatchCardOut {
   has_ac: boolean;
   vehicle_type: "car" | "bike";
   fare_inr: string | number;
+  pricing_breakdown?: PricingBreakdownOut | null;
   estimated_saving_inr: string | number;
   explanation: string;
 }
@@ -178,6 +181,8 @@ export interface TripTimelineItem {
   estimated_saving_inr: string | number;
   estimated_co2_kg: number;
   fare_inr?: string | number;
+  pricing_breakdown?: PricingBreakdownOut | null;
+  distance_traveled_km?: number;
   passengers: PassengerChip[];
 }
 
@@ -288,7 +293,90 @@ export interface TripCreatePayload {
   max_detour_km: number;
   pickup_flexibility_min: number;
   has_ac: boolean;
-  fare_inr: number;
+  terrain_override?: TerrainType | null;
+  weather_override?: WeatherCondition | null;
+  fare_inr?: number;
+}
+
+export type TerrainType = "plain" | "semi_hilly" | "hilly" | "steep_mountain";
+export type WeatherCondition = "clear" | "cloudy" | "fog" | "rain" | "heavy_rain";
+
+export interface PricingBreakdownOut {
+  vehicle_type: "car" | "bike";
+  distance_km: number;
+  distance_tier: "short" | "medium" | "long";
+  base_fare_inr: string | number;
+  per_km_rate_inr: string | number;
+  ac_surcharge_inr: string | number;
+  terrain_type: TerrainType;
+  terrain_multiplier: string | number;
+  weather_condition: WeatherCondition;
+  weather_multiplier: string | number;
+  weather_source: "live" | "selected" | "fallback";
+  recommended_fare_inr: string | number;
+  min_allowed_fare_inr: string | number;
+  max_allowed_fare_inr: string | number;
+  formula_summary: string;
+}
+
+export interface WalletTransactionOut {
+  id: string;
+  user_id: string;
+  type:
+    | "topup"
+    | "security_hold"
+    | "cancellation_fee_debit"
+    | "cancellation_compensation_credit"
+    | "admin_adjustment"
+    | "passenger_due"
+    | "dues_settlement";
+  amount_inr: string | number;
+  balance_after_inr: string | number;
+  trip_id: string | null;
+  ride_request_id: string | null;
+  reason: string;
+  created_at: string;
+}
+
+export interface WalletSummaryOut {
+  user_id: string;
+  wallet_balance_inr: string | number;
+  minimum_security_inr: string | number;
+  is_security_met: boolean;
+  pending_dues_inr: string | number;
+  total_fees_deducted_inr: string | number;
+  total_compensation_earned_inr: string | number;
+  transactions: WalletTransactionOut[];
+}
+
+export interface CancellationPreviewOut {
+  will_charge_fee: boolean;
+  fee_inr: string | number;
+  trigger_reason: string | null;
+  minutes_until_departure: number;
+  distance_traveled_km: number;
+  rejector_role: "driver" | "passenger";
+  policy_summary: string;
+}
+
+export interface AdminWalletUserOut {
+  user_id: string;
+  full_name: string;
+  email: string | null;
+  profession: string;
+  driver_verification_status: string;
+  wallet_balance_inr: string | number;
+  is_security_met: boolean;
+  pending_dues_inr: string | number;
+}
+
+export interface AdminWalletOverviewOut {
+  minimum_security_inr: string | number;
+  total_security_held_inr: string | number;
+  total_convenience_fees_inr: string | number;
+  total_pending_dues_inr: string | number;
+  wallets: AdminWalletUserOut[];
+  recent_transactions: WalletTransactionOut[];
 }
 
 
@@ -318,6 +406,8 @@ export interface AdminOverviewOut {
   negative_reports: number;
   average_rating: number;
   total_fare_volume_inr: string | number;
+  total_wallet_security_inr?: string | number;
+  total_convenience_fees_inr?: string | number;
   recent_activities: AdminActivityItem[];
 }
 

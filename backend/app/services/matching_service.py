@@ -16,6 +16,7 @@ from app.core.constants import (
     DEFAULT_ORIGIN_LNG,
 )
 from app.core.store import StoreProtocol, parse_dt
+from app.schemas.pricing import PricingBreakdownOut
 from app.schemas.trip import DriverSummary, MatchCardOut
 
 
@@ -235,6 +236,11 @@ async def search_matches(
                 has_ac=bool(trip.get("has_ac", True)),
                 vehicle_type=trip.get("vehicle_type", "car"),
                 fare_inr=Decimal(str(trip.get("fare_inr", "50.00"))),
+                pricing_breakdown=(
+                    PricingBreakdownOut(**trip["pricing_breakdown"])
+                    if isinstance(trip.get("pricing_breakdown"), dict)
+                    else None
+                ),
                 estimated_saving_inr=evaluated.estimated_saving_inr,
                 explanation=evaluated.explanation,
             )

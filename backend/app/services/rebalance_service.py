@@ -11,6 +11,7 @@ from app.core.constants import DEFAULT_DEST_LAT, DEFAULT_DEST_LNG, DEFAULT_ORIGI
 from app.core.store import StoreProtocol, parse_dt, ttl_expires_at, utc_now_iso
 from app.schemas.rebalance import RebalanceCandidate, RebalanceEventOut
 from app.services.matching_service import format_time_label, score_trip_match
+from app.services.wallet_service import apply_driver_cancellation_fee
 
 
 def _score_candidates_from_pool(
@@ -182,6 +183,12 @@ async def cancel_trip_and_rebalance(
         events.append(_event_to_out(event_doc))
 
     await store.commit_batch(operations)
+    await apply_driver_cancellation_fee(
+        store,
+        driver_id=driver["id"],
+        trip=trip,
+        affected_requests=affected,
+    )
     return events
 
 
