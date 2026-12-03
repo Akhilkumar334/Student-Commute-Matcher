@@ -189,17 +189,26 @@ async def get_driver_profile(
     _current_user: dict[str, Any] = Depends(get_current_user),
     store: StoreProtocol = Depends(get_store),
 ) -> Any:
-    """Return a driver's public verification status, ratings, and passenger feedback."""
+    """Return a driver's full verification status, contact info, vehicles, ratings, and feedback."""
     driver = await store.get_doc("users", user_id)
     if driver is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Driver not found")
 
     feedbacks = await list_driver_feedback_items(store, user_id)
+    all_driver_trips = await store.query_eq("trips", "driver_id", user_id)
+    completed_rides_count = max(
+        sum(1 for t in all_driver_trips if t.get("status") == "completed"),
+        int(driver.get("shared_trips_count", 0)),
+    )
 
     profile = DriverProfileOut(
         id=driver["id"],
         full_name=driver["full_name"],
         initials=driver["initials"],
+        email=driver.get("email"),
+        phone=driver.get("phone"),
+        bio=driver.get("bio"),
+        profession=driver.get("profession", "student"),
         campus_name=driver["campus_name"],
         department=driver.get("department"),
         academic_year=driver.get("academic_year"),
@@ -211,6 +220,8 @@ async def get_driver_profile(
         rating_count=int(driver.get("rating_count", 0)),
         negative_report_count=int(driver.get("negative_report_count", 0)),
         shared_trips_count=int(driver.get("shared_trips_count", 0)),
+        completed_rides_count=completed_rides_count,
+        vehicles=[VehicleOut(**v) for v in driver.get("vehicles", [])],
         feedbacks=feedbacks,
     )
     return apply_http_cache(

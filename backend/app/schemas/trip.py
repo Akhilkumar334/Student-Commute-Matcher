@@ -41,6 +41,7 @@ class MatchCardOut(BaseModel):
     total_seats: int
     has_ac: bool
     vehicle_type: str
+    fare_inr: Decimal = Decimal("50.00")
     estimated_saving_inr: Decimal
     explanation: str
 
@@ -60,6 +61,7 @@ class TripCreate(BaseModel):
     max_detour_km: float = Field(default=2.0, ge=0.0, le=15.0)
     pickup_flexibility_min: int = Field(default=10, ge=0, le=60)
     has_ac: bool = True
+    fare_inr: Decimal = Field(default=Decimal("50.00"), ge=0, le=5000)
 
 
 class PassengerChip(BaseModel):
@@ -75,6 +77,7 @@ class RideRequestCreate(BaseModel):
     pickup_lat: float = DEFAULT_ORIGIN_LAT
     pickup_lng: float = DEFAULT_ORIGIN_LNG
     dropoff_name: str = Field(default="RBU Campus", max_length=120)
+    seats_requested: int = Field(default=1, ge=1, le=4)
 
 
 class RideRequestOut(BaseModel):
@@ -85,6 +88,9 @@ class RideRequestOut(BaseModel):
     passenger_id: str
     pickup_name: str
     dropoff_name: str
+    seats_requested: int = 1
+    fare_inr: Decimal = Decimal("50.00")
+    total_fare_inr: Decimal = Decimal("50.00")
     match_score: int
     route_overlap_pct: int
     time_compatibility_pct: int
@@ -105,6 +111,10 @@ class TripTimelineItem(BaseModel):
     destination_gate: str
     departure_at: datetime
     total_seats: int
+    available_seats: int = 0
+    vehicle_type: str = "car"
+    has_ac: bool = True
+    fare_inr: Decimal = Decimal("50.00")
     available_seats: int
     max_detour_km: float = 2.0
     pickup_flexibility_min: int = 15

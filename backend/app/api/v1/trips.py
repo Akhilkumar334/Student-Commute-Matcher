@@ -47,6 +47,7 @@ async def publish_trip(
         vehicle_type=trip.get("vehicle_type", "car"),
         has_ac=bool(trip.get("has_ac", True)),
         is_paused=bool(trip.get("is_paused", False)),
+        fare_inr=Decimal(str(trip.get("fare_inr", "50.00"))),
         status=trip["status"],
         estimated_saving_inr=Decimal(str(trip["estimated_saving_inr"])),
         estimated_co2_kg=float(trip["estimated_co2_kg"]),

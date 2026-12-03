@@ -6,6 +6,10 @@ import {
 } from "../lib/cache";
 import { getFreshAuthToken, stripOuterQuotes } from "../lib/firebase";
 import type {
+  AdminBookingOut,
+  AdminFeedbackItemOut,
+  AdminOverviewOut,
+  AdminTripOut,
   CommutePreferenceOut,
   CommunityImpactOut,
   DriverProfileOut,
@@ -77,6 +81,13 @@ async function apiFetchWithMeta<T>(
       // Ignore JSON parse failure
     }
     throw new ApiError(message, response.status);
+  }
+
+  if (response.status === 204) {
+    return {
+      data: undefined as T,
+      etag: response.headers.get("ETag") ?? undefined,
+    };
   }
 
   const data = (await response.json()) as T;
@@ -197,8 +208,66 @@ export const api = {
     return res;
   },
 
-  adminListUsers: (filterBy: "all" | "pending" | "flagged" | "verified" | "suspended" = "all") =>
-    apiFetch<UserOut[]>(`/admin/users?filter_by=${filterBy}`),
+  adminOverview: () => apiFetch<AdminOverviewOut>("/admin/overview"),
+
+  adminListUsers: (
+    filterBy: "all" | "pending" | "flagged" | "verified" | "suspended" = "all",
+    q = "",
+    sortBy: "newest" | "name" | "reports" | "rating" = "newest"
+  ) => {
+    const params = new URLSearchParams({ filter_by: filterBy, sort_by: sortBy });
+    if (q.trim()) params.set("q", q.trim());
+    return apiFetch<UserOut[]>(`/admin/users?${params.toString()}`);
+  },
+
+  adminListTrips: (
+    statusFilter: "all" | "upcoming" | "active" | "completed" | "cancelled" = "all",
+    q = ""
+  ) => {
+    const params = new URLSearchParams({ status_filter: statusFilter });
+    if (q.trim()) params.set("q", q.trim());
+    return apiFetch<AdminTripOut[]>(`/admin/trips?${params.toString()}`);
+  },
+
+  adminUpdateTrip: (
+    tripId: string,
+    payload: {
+      origin_name?: string;
+      destination_name?: string;
+      fare_inr?: number;
+      total_seats?: number;
+      available_seats?: number;
+      status?: "upcoming" | "active" | "completed" | "cancelled";
+    }
+  ) =>
+    apiFetch<AdminTripOut>(`/admin/trips/${tripId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  adminDeleteTrip: (tripId: string) =>
+    apiFetch<void>(`/admin/trips/${tripId}`, { method: "DELETE" }),
+
+  adminListBookings: (
+    statusFilter: "all" | "requested" | "confirmed" | "declined" | "cancelled" | "completed" = "all",
+    q = ""
+  ) => {
+    const params = new URLSearchParams({ status_filter: statusFilter });
+    if (q.trim()) params.set("q", q.trim());
+    return apiFetch<AdminBookingOut[]>(`/admin/bookings?${params.toString()}`);
+  },
+
+  adminUpdateBookingStatus: (
+    requestId: string,
+    status: "requested" | "confirmed" | "declined" | "cancelled" | "completed"
+  ) =>
+    apiFetch<{ id: string; status: string }>(`/admin/bookings/${requestId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+
+  adminListAllFeedback: (onlyNegative = false) =>
+    apiFetch<AdminFeedbackItemOut[]>(`/admin/feedback?only_negative=${onlyNegative}`),
 
   adminVerifyStudent: (userId: string, decision: "verified" | "rejected", reason?: string) =>
     apiFetch<UserOut>(`/admin/users/${userId}/verify-student`, {
@@ -319,6 +388,7 @@ export const api = {
     pickup_lat?: number;
     pickup_lng?: number;
     dropoff_name: string;
+    seats_requested?: number;
   }) => {
     const res = await apiFetch<{ id: string; status: string }>("/ride-requests", {
       method: "POST",

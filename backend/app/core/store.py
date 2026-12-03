@@ -40,6 +40,7 @@ class StoreProtocol(Protocol):
     async def get_doc(self, collection: str, doc_id: str) -> dict[str, Any] | None: ...
     async def set_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> dict[str, Any]: ...
     async def update_doc(self, collection: str, doc_id: str, fields: dict[str, Any]) -> dict[str, Any]: ...
+    async def delete_doc(self, collection: str, doc_id: str) -> None: ...
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]: ...
     async def query_where(
         self,
@@ -123,6 +124,11 @@ class FirestoreStore:
 
         return await asyncio.to_thread(_run)
 
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        await asyncio.to_thread(
+            lambda: self._client.collection(collection).document(doc_id).delete()
+        )
+
     async def set_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
         payload = {**data, "id": doc_id}
         await asyncio.to_thread(
@@ -140,6 +146,11 @@ class FirestoreStore:
             return data
 
         return await asyncio.to_thread(_run)
+
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        await asyncio.to_thread(
+            lambda: self._client.collection(collection).document(doc_id).delete()
+        )
 
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]:
         return await self.query_where(collection, filters=[(field, "==", value)])
@@ -233,6 +244,11 @@ class FirestoreStore:
 
         await asyncio.to_thread(_run)
 
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        await asyncio.to_thread(
+            lambda: self._client.collection(collection).document(doc_id).delete()
+        )
+
     async def list_all(self, collection: str) -> list[dict[str, Any]]:
         def _run() -> list[dict[str, Any]]:
             snaps = self._client.collection(collection).stream()
@@ -244,6 +260,11 @@ class FirestoreStore:
             return items
 
         return await asyncio.to_thread(_run)
+
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        await asyncio.to_thread(
+            lambda: self._client.collection(collection).document(doc_id).delete()
+        )
 
     async def create_ride_request_tx(
         self,
@@ -310,6 +331,11 @@ class FirestoreStore:
 
         return await asyncio.to_thread(_run)
 
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        await asyncio.to_thread(
+            lambda: self._client.collection(collection).document(doc_id).delete()
+        )
+
     async def accept_ride_request_tx(
         self,
         *,
@@ -359,6 +385,11 @@ class FirestoreStore:
             return _in_tx(tx)
 
         return await asyncio.to_thread(_run)
+
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        await asyncio.to_thread(
+            lambda: self._client.collection(collection).document(doc_id).delete()
+        )
 
     async def decline_ride_request_tx(
         self,
@@ -694,6 +725,9 @@ class MemoryStore:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
         bucket[doc_id].update(copy.deepcopy(fields))
         return copy.deepcopy(bucket[doc_id])
+
+    async def delete_doc(self, collection: str, doc_id: str) -> None:
+        self._data.setdefault(collection, {}).pop(doc_id, None)
 
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]:
         bucket = self._data.get(collection, {})

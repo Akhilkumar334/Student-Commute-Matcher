@@ -216,7 +216,8 @@ async def search_matches(
                     full_name=driver_data["full_name"],
                     initials=driver_data["initials"],
                     campus_name=driver_data["campus_name"],
-                    is_verified=bool(driver_data.get("is_verified", True)),
+                    is_verified=driver_data.get("driver_verification_status") == "verified"
+                    or bool(driver_data.get("is_verified", False)),
                     avatar_tone=driver_data.get("avatar_tone", "green"),
                     shared_trips_count=int(driver_data.get("shared_trips_count", 0)),
                 ),
@@ -233,6 +234,7 @@ async def search_matches(
                 total_seats=int(trip["total_seats"]),
                 has_ac=bool(trip.get("has_ac", True)),
                 vehicle_type=trip.get("vehicle_type", "car"),
+                fare_inr=Decimal(str(trip.get("fare_inr", "50.00"))),
                 estimated_saving_inr=evaluated.estimated_saving_inr,
                 explanation=evaluated.explanation,
             )

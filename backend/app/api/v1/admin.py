@@ -1,13 +1,23 @@
-"""Admin verification, feedback review, and driver suspension/ban endpoints."""
+"""Admin verification, ride/booking management, overview stats, and moderation endpoints."""
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.v1.feedback import list_driver_feedback_items
 from app.core.store import StoreProtocol, get_store, parse_dt
+from app.schemas.admin import (
+    AdminActivityItem,
+    AdminBookingOut,
+    AdminBookingUpdate,
+    AdminFeedbackItemOut,
+    AdminOverviewOut,
+    AdminTripOut,
+    AdminTripUpdate,
+)
 from app.schemas.feedback import FeedbackOut
 from app.schemas.user import AdminModerationAction, AdminVerificationDecision, UserOut
 from app.services.auth_service import apply_effective_role, require_admin
@@ -22,46 +32,166 @@ async def _get_target_user(store: StoreProtocol, user_id: str) -> dict[str, Any]
     return user
 
 
+@router.get("/overview", response_model=AdminOverviewOut)
+async def admin_overview(
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> AdminOverviewOut:
+    """Return real-time platform statistics and recent activity from the database."""
+    users = await store.list_all("users")
+    trips = await store.list_all("trips")
+    bookings = await store.list_all("ride_feedbacks")  # just ensuring collection access
+    ride_requests = await store.list_all("ride_requests")
+    feedbacks = bookings
+
+    users_by_id = {u["id"]: u for u in users}
+    trips_by_id = {t["id"]: t for t in trips}
+
+    pending_verifications = sum(
+        1
+        for u in users
+        if u.get("student_verification_status") == "pending"
+        or u.get("driver_verification_status") == "pending"
+    )
+    verified_drivers = sum(
+        1
+        for u in users
+        if u.get("driver_verification_status") == "verified"
+        and not u.get("is_suspended")
+        and not u.get("is_banned")
+    )
+    flagged_drivers = sum(1 for u in users if int(u.get("negative_report_count", 0)) >= 10)
+    suspended_or_banned = sum(1 for u in users if u.get("is_suspended") or u.get("is_banned"))
+
+    upcoming_trips = sum(1 for t in trips if t.get("status") == "upcoming")
+    active_trips = sum(1 for t in trips if t.get("status") == "active")
+    completed_trips = sum(1 for t in trips if t.get("status") == "completed")
+    cancelled_trips = sum(1 for t in trips if t.get("status") == "cancelled")
+
+    confirmed_bookings = sum(1 for r in ride_requests if r.get("status") == "confirmed")
+    pending_bookings = sum(1 for r in ride_requests if r.get("status") == "requested")
+    total_fare_volume = sum(
+        Decimal(str(r.get("total_fare_inr", r.get("fare_inr", "50.00"))))
+        for r in ride_requests
+        if r.get("status") in {"confirmed", "completed"}
+    )
+
+    neg_reports = sum(1 for f in feedbacks if f.get("is_negative_report"))
+    avg_rating = (
+        round(sum(int(f.get("rating", 5)) for f in feedbacks) / len(feedbacks), 2)
+        if feedbacks
+        else 0.0
+    )
+
+    activities: list[AdminActivityItem] = []
+    for t in trips:
+        drv = users_by_id.get(t.get("driver_id", ""))
+        activities.append(
+            AdminActivityItem(
+                id=f"trip-{t['id']}",
+                kind="trip",
+                title=f"Ride {t.get('status', 'upcoming')}: {t['origin_name']} → {t['destination_name']}",
+                subtitle=f"Driver: {drv['full_name'] if drv else 'Unknown'} · ₹{t.get('fare_inr', '50')}/seat",
+                timestamp=parse_dt(t.get("created_at") or t["departure_at"]),
+            )
+        )
+    for r in ride_requests:
+        pax = users_by_id.get(r.get("passenger_id", ""))
+        trip = trips_by_id.get(r.get("trip_id", ""))
+        activities.append(
+            AdminActivityItem(
+                id=f"req-{r['id']}",
+                kind="booking",
+                title=f"Booking {r.get('status', 'requested')}: {pax['full_name'] if pax else 'Student'}",
+                subtitle=(
+                    f"{trip['origin_name']} → {trip['destination_name']}"
+                    if trip
+                    else f"{r.get('pickup_name', '')} → {r.get('dropoff_name', '')}"
+                ),
+                timestamp=parse_dt(r["created_at"]),
+            )
+        )
+    for f in feedbacks:
+        drv = users_by_id.get(f.get("driver_id", ""))
+        activities.append(
+            AdminActivityItem(
+                id=f"fb-{f['id']}",
+                kind="feedback",
+                title=f"Review ({f.get('rating', 5)}/5) for {drv['full_name'] if drv else 'Driver'}",
+                subtitle=f.get("report_reason") or f.get("comment") or "Passenger rating submitted",
+                timestamp=parse_dt(f["created_at"]),
+            )
+        )
+    activities.sort(key=lambda a: a.timestamp, reverse=True)
+
+    return AdminOverviewOut(
+        total_users=len(users),
+        pending_verifications=pending_verifications,
+        verified_drivers=verified_drivers,
+        flagged_drivers=flagged_drivers,
+        suspended_or_banned=suspended_or_banned,
+        total_trips=len(trips),
+        upcoming_trips=upcoming_trips,
+        active_trips=active_trips,
+        completed_trips=completed_trips,
+        cancelled_trips=cancelled_trips,
+        total_bookings=len(ride_requests),
+        confirmed_bookings=confirmed_bookings,
+        pending_bookings=pending_bookings,
+        total_feedbacks=len(feedbacks),
+        negative_reports=neg_reports,
+        average_rating=avg_rating,
+        total_fare_volume_inr=total_fare_volume,
+        recent_activities=activities[:10],
+    )
+
+
 @router.get("/users", response_model=list[UserOut])
 async def admin_list_users(
     filter_by: str = Query("all", pattern="^(all|pending|flagged|verified|suspended)$"),
-    limit: int = Query(50, ge=1, le=200),
+    q: str = Query("", max_length=120),
+    sort_by: str = Query("newest", pattern="^(newest|name|reports|rating)$"),
+    limit: int = Query(100, ge=1, le=500),
     _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> list[dict[str, Any]]:
-    """List users for admin verification and moderation review using indexed queries."""
-    if filter_by == "pending":
-        stu_pending = await store.query_eq("users", "student_verification_status", "pending")
-        drv_pending = await store.query_eq("users", "driver_verification_status", "pending")
-        merged = {u["id"]: u for u in [*stu_pending, *drv_pending]}
-        users = list(merged.values())
-    elif filter_by == "flagged":
-        users = await store.query_where(
-            "users",
-            filters=[("negative_report_count", ">=", 10)],
-            order_by="negative_report_count",
-            descending=True,
-            limit=limit,
-        )
-    elif filter_by == "verified":
-        users = await store.query_where(
-            "users",
-            filters=[("driver_verification_status", "==", "verified")],
-            order_by="created_at",
-            descending=True,
-            limit=limit,
-        )
-    elif filter_by == "suspended":
-        susp = await store.query_eq("users", "is_suspended", True)
-        banned = await store.query_eq("users", "is_banned", True)
-        merged = {u["id"]: u for u in [*susp, *banned]}
-        users = list(merged.values())
-    else:
-        users = await store.query_where(
-            "users", order_by="created_at", descending=True, limit=limit
-        )
+    """List users for admin verification and moderation review with search & sorting."""
+    users = await store.list_all("users")
 
-    users.sort(key=lambda u: parse_dt(u["created_at"]), reverse=True)
+    if filter_by == "pending":
+        users = [
+            u
+            for u in users
+            if u.get("student_verification_status") == "pending"
+            or u.get("driver_verification_status") == "pending"
+        ]
+    elif filter_by == "flagged":
+        users = [u for u in users if int(u.get("negative_report_count", 0)) >= 10]
+    elif filter_by == "verified":
+        users = [u for u in users if u.get("driver_verification_status") == "verified"]
+    elif filter_by == "suspended":
+        users = [u for u in users if u.get("is_suspended") or u.get("is_banned")]
+
+    query = q.strip().lower()
+    if query:
+        users = [
+            u
+            for u in users
+            if query in str(u.get("full_name", "")).lower()
+            or query in str(u.get("email", "")).lower()
+            or query in str(u.get("phone", "")).lower()
+            or query in str(u.get("student_id_number", "")).lower()
+            or query in str(u.get("driving_license_number", "")).lower()
+        ]
+
+    if sort_by == "name":
+        users.sort(key=lambda u: str(u.get("full_name", "")).lower())
+    elif sort_by == "reports":
+        users.sort(key=lambda u: int(u.get("negative_report_count", 0)), reverse=True)
+    elif sort_by == "rating":
+        users.sort(key=lambda u: float(u.get("rating_avg", 0.0)), reverse=True)
+    else:
+        users.sort(key=lambda u: parse_dt(u["created_at"]), reverse=True)
     return [apply_effective_role(u) for u in users[:limit]]
 
 
@@ -140,5 +270,241 @@ async def admin_moderate_driver(
             "is_banned": False,
             "suspension_reason": None,
         }
-
     return await store.update_doc("users", user_id, updates)
+
+
+@router.get("/trips", response_model=list[AdminTripOut])
+async def admin_list_trips(
+    status_filter: str = Query("all", pattern="^(all|upcoming|active|completed|cancelled)$"),
+    q: str = Query("", max_length=120),
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> list[AdminTripOut]:
+    """List all offered rides across the platform for admin monitoring & editing."""
+    trips = await store.list_all("trips")
+    users_by_id = {u["id"]: u for u in await store.list_all("users")}
+    reqs = await store.list_all("ride_requests")
+
+    req_counts: dict[str, int] = {}
+    for r in reqs:
+        req_counts[r["trip_id"]] = req_counts.get(r["trip_id"], 0) + 1
+
+    if status_filter != "all":
+        trips = [t for t in trips if t.get("status") == status_filter]
+
+    query = q.strip().lower()
+    out: list[AdminTripOut] = []
+    for t in trips:
+        drv = users_by_id.get(t.get("driver_id", ""))
+        drv_name = drv["full_name"] if drv else "Unknown Driver"
+        if query and not (
+            query in str(t.get("origin_name", "")).lower()
+            or query in str(t.get("destination_name", "")).lower()
+            or query in drv_name.lower()
+        ):
+            continue
+        out.append(
+            AdminTripOut(
+                id=t["id"],
+                driver_id=t["driver_id"],
+                driver_name=drv_name,
+                driver_email=drv.get("email") if drv else None,
+                driver_verified=bool(drv and drv.get("driver_verification_status") == "verified"),
+                origin_name=t["origin_name"],
+                destination_name=t["destination_name"],
+                departure_at=parse_dt(t["departure_at"]),
+                vehicle_type=t.get("vehicle_type", "car"),
+                total_seats=int(t.get("total_seats", 1)),
+                available_seats=int(t.get("available_seats", 0)),
+                fare_inr=Decimal(str(t.get("fare_inr", "50.00"))),
+                has_ac=bool(t.get("has_ac", True)),
+                status=t.get("status", "upcoming"),
+                bookings_count=req_counts.get(t["id"], 0),
+                created_at=parse_dt(t.get("created_at") or t["departure_at"]),
+            )
+        )
+    out.sort(key=lambda item: item.departure_at, reverse=True)
+    return out
+
+
+@router.patch("/trips/{trip_id}", response_model=AdminTripOut)
+async def admin_update_trip(
+    trip_id: str,
+    payload: AdminTripUpdate,
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> AdminTripOut:
+    """Update ride details (route, fare, seats, status) as administrator."""
+    trip = await store.get_doc("trips", trip_id)
+    if trip is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found")
+
+    updates: dict[str, Any] = {}
+    if payload.origin_name is not None:
+        updates["origin_name"] = payload.origin_name.strip()
+    if payload.destination_name is not None:
+        updates["destination_name"] = payload.destination_name.strip()
+    if payload.fare_inr is not None:
+        updates["fare_inr"] = str(payload.fare_inr)
+    if payload.total_seats is not None:
+        updates["total_seats"] = payload.total_seats
+    if payload.available_seats is not None:
+        updates["available_seats"] = payload.available_seats
+    if payload.status is not None:
+        updates["status"] = payload.status
+
+    updated = await store.update_doc("trips", trip_id, updates) if updates else trip
+    drv = await store.get_doc("users", updated["driver_id"])
+    reqs = await store.query_eq("ride_requests", "trip_id", trip_id)
+    return AdminTripOut(
+        id=updated["id"],
+        driver_id=updated["driver_id"],
+        driver_name=drv["full_name"] if drv else "Unknown Driver",
+        driver_email=drv.get("email") if drv else None,
+        driver_verified=bool(drv and drv.get("driver_verification_status") == "verified"),
+        origin_name=updated["origin_name"],
+        destination_name=updated["destination_name"],
+        departure_at=parse_dt(updated["departure_at"]),
+        vehicle_type=updated.get("vehicle_type", "car"),
+        total_seats=int(updated.get("total_seats", 1)),
+        available_seats=int(updated.get("available_seats", 0)),
+        fare_inr=Decimal(str(updated.get("fare_inr", "50.00"))),
+        has_ac=bool(updated.get("has_ac", True)),
+        status=updated.get("status", "upcoming"),
+        bookings_count=len(reqs),
+        created_at=parse_dt(updated.get("created_at") or updated["departure_at"]),
+    )
+
+
+@router.delete("/trips/{trip_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_delete_trip(
+    trip_id: str,
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> None:
+    """Delete a ride and cancel any associated pending requests."""
+    trip = await store.get_doc("trips", trip_id)
+    if trip is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found")
+    reqs = await store.query_eq("ride_requests", "trip_id", trip_id)
+    for req in reqs:
+        if req.get("status") in {"requested", "confirmed"}:
+            await store.update_doc("ride_requests", req["id"], {"status": "cancelled"})
+    await store.delete_doc("trips", trip_id)
+
+
+@router.get("/bookings", response_model=list[AdminBookingOut])
+async def admin_list_bookings(
+    status_filter: str = Query(
+        "all", pattern="^(all|requested|confirmed|declined|cancelled|completed)$"
+    ),
+    q: str = Query("", max_length=120),
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> list[AdminBookingOut]:
+    """List all ride bookings across the platform for admin monitoring."""
+    reqs = await store.list_all("ride_requests")
+    users_by_id = {u["id"]: u for u in await store.list_all("users")}
+    trips_by_id = {t["id"]: t for t in await store.list_all("trips")}
+
+    if status_filter != "all":
+        reqs = [r for r in reqs if r.get("status") == status_filter]
+
+    query = q.strip().lower()
+    out: list[AdminBookingOut] = []
+    for r in reqs:
+        pax = users_by_id.get(r.get("passenger_id", ""))
+        trip = trips_by_id.get(r.get("trip_id", ""))
+        drv = users_by_id.get(trip["driver_id"], None) if trip else None
+        pax_name = pax["full_name"] if pax else "Student"
+        drv_name = drv["full_name"] if drv else "Unknown Driver"
+        origin_name = trip["origin_name"] if trip else r.get("pickup_name", "")
+        dest_name = trip["destination_name"] if trip else r.get("dropoff_name", "")
+        if query and not (
+            query in pax_name.lower()
+            or query in drv_name.lower()
+            or query in origin_name.lower()
+            or query in dest_name.lower()
+        ):
+            continue
+        fare_val = Decimal(str(r.get("fare_inr", trip.get("fare_inr", "50.00") if trip else "50.00")))
+        seats_req = int(r.get("seats_requested", 1))
+        total_val = Decimal(str(r.get("total_fare_inr", str(fare_val * seats_req))))
+        out.append(
+            AdminBookingOut(
+                id=r["id"],
+                trip_id=r["trip_id"],
+                passenger_id=r["passenger_id"],
+                passenger_name=pax_name,
+                passenger_email=pax.get("email") if pax else None,
+                driver_id=trip["driver_id"] if trip else "",
+                driver_name=drv_name,
+                origin_name=origin_name,
+                destination_name=dest_name,
+                pickup_name=r.get("pickup_name", origin_name),
+                dropoff_name=r.get("dropoff_name", dest_name),
+                seats_requested=seats_req,
+                fare_inr=fare_val,
+                total_fare_inr=total_val,
+                status=r.get("status", "requested"),
+                trip_status=trip.get("status", "unknown") if trip else "deleted",
+                created_at=parse_dt(r["created_at"]),
+            )
+        )
+    out.sort(key=lambda item: item.created_at, reverse=True)
+    return out
+
+
+@router.patch("/bookings/{request_id}", response_model=dict[str, str])
+async def admin_update_booking_status(
+    request_id: str,
+    payload: AdminBookingUpdate,
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> dict[str, str]:
+    """Update a ride booking status from the Admin Dashboard."""
+    req = await store.get_doc("ride_requests", request_id)
+    if req is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    updated = await store.update_doc("ride_requests", request_id, {"status": payload.status})
+    return {"id": updated["id"], "status": updated["status"]}
+
+
+@router.get("/feedback", response_model=list[AdminFeedbackItemOut])
+async def admin_list_all_feedback(
+    only_negative: bool = Query(False),
+    _admin_user: dict[str, Any] = Depends(require_admin),
+    store: StoreProtocol = Depends(get_store),
+) -> list[AdminFeedbackItemOut]:
+    """List all passenger feedback, ratings, and complaints across the platform."""
+    feedbacks = await store.list_all("ride_feedbacks")
+    users_by_id = {u["id"]: u for u in await store.list_all("users")}
+
+    if only_negative:
+        feedbacks = [f for f in feedbacks if f.get("is_negative_report")]
+
+    out: list[AdminFeedbackItemOut] = []
+    for f in feedbacks:
+        drv = users_by_id.get(f.get("driver_id", ""))
+        pax = users_by_id.get(f.get("passenger_id", ""))
+        out.append(
+            AdminFeedbackItemOut(
+                id=f["id"],
+                trip_id=f["trip_id"],
+                driver_id=f["driver_id"],
+                driver_name=drv["full_name"] if drv else "Unknown Driver",
+                driver_negative_reports=int(drv.get("negative_report_count", 0)) if drv else 0,
+                driver_is_suspended=bool(drv.get("is_suspended", False)) if drv else False,
+                driver_is_banned=bool(drv.get("is_banned", False)) if drv else False,
+                passenger_id=f["passenger_id"],
+                passenger_name=pax["full_name"] if pax else "Student",
+                passenger_initials=pax["initials"] if pax else "ST",
+                rating=int(f.get("rating", 5)),
+                comment=f.get("comment", ""),
+                is_negative_report=bool(f.get("is_negative_report", False)),
+                report_reason=f.get("report_reason"),
+                created_at=parse_dt(f["created_at"]),
+            )
+        )
+    out.sort(key=lambda item: item.created_at, reverse=True)
+    return out

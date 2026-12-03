@@ -7,6 +7,8 @@ import CampusMap, {
   haversineRoadKm,
   type MapLocation,
 } from "./components/CampusMap";
+import ConfirmDialog from "./components/ConfirmDialog";
+import DriverBookingModal from "./components/DriverBookingModal";
 import FeedbackModal from "./components/FeedbackModal";
 import LocationSearchInput from "./components/LocationSearchInput";
 import OfferVerificationPopup from "./components/OfferVerificationPopup";
@@ -161,6 +163,7 @@ const PREVIEW_MATCHES: MatchCardOut[] = [
     total_seats: 3,
     has_ac: true,
     vehicle_type: "car",
+    fare_inr: 50,
     estimated_saving_inr: 42,
     explanation: "96% route overlap along the Palampur–RBU corridor.",
   },
@@ -188,6 +191,7 @@ const PREVIEW_MATCHES: MatchCardOut[] = [
     total_seats: 2,
     has_ac: true,
     vehicle_type: "car",
+    fare_inr: 45,
     estimated_saving_inr: 38,
     explanation: "Minimal 0.8 km detour with matching morning schedule.",
   },
@@ -215,6 +219,7 @@ const PREVIEW_MATCHES: MatchCardOut[] = [
     total_seats: 3,
     has_ac: false,
     vehicle_type: "car",
+    fare_inr: 40,
     estimated_saving_inr: 35,
     explanation: "3 open seats along the same highway corridor.",
   },
@@ -735,8 +740,8 @@ function Home({
                     <strong>{match.route_overlap_pct}%</strong>
                   </span>
                   <span>
-                    <small>YOU SAVE</small>
-                    <strong className="rec-save">₹{formatInr(match.estimated_saving_inr)}</strong>
+                    <small>FARE / SEAT</small>
+                    <strong className="rec-save">₹{formatInr(match.fare_inr ?? 50)}</strong>
                   </span>
                 </div>
                 <div className="rec-card-actions">
@@ -749,7 +754,7 @@ function Home({
                       ? "Requested"
                       : isRequesting
                       ? "Sending..."
-                      : "Request Ride"}
+                      : "View Driver & Book"}
                   </Button>
                 </div>
               </article>
@@ -865,8 +870,8 @@ function MatchCard({
       </p>
       <div className="match-footer">
         <span>
-          <small>YOU SAVE</small>
-          <strong>₹{formatInr(match.estimated_saving_inr)}</strong>
+          <small>RIDE FARE</small>
+          <strong>₹{formatInr(match.fare_inr ?? 50)} / seat</strong>
         </span>
         <div>
           <Button
@@ -874,7 +879,7 @@ function MatchCard({
             onClick={onRequest}
             disabled={requested || requesting}
           >
-            {match.has_ac ? "AC Ride" : "Standard"}
+            Driver Profile
           </Button>
           <Button
             variant={requested ? "secondary" : "primary"}
@@ -882,7 +887,7 @@ function MatchCard({
             onClick={onRequest}
             disabled={requested || requesting}
           >
-            {requested ? "Requested" : requesting ? "Sending..." : "Request Ride"}
+            {requested ? "Requested" : requesting ? "Sending..." : "View & Book"}
           </Button>
         </div>
       </div>
@@ -1471,6 +1476,7 @@ function OfferDrawer({
     max_detour_km: number;
     pickup_flexibility_min: number;
     has_ac: boolean;
+    fare_inr: number;
   }) => Promise<void>;
 }) {
   const [step, setStep] = useState(1);
@@ -1480,6 +1486,7 @@ function OfferDrawer({
   const [timeStr, setTimeStr] = useState("08:00");
   const [vehicleType, setVehicleType] = useState<"car" | "bike">("car");
   const [seats, setSeats] = useState(2);
+  const [fareInr, setFareInr] = useState(50);
   const [maxDetour, setMaxDetour] = useState(2);
   const [flexibility, setFlexibility] = useState(10);
   const [hasAc, setHasAc] = useState(true);
@@ -1510,6 +1517,7 @@ function OfferDrawer({
         max_detour_km: maxDetour,
         pickup_flexibility_min: flexibility,
         has_ac: hasAc,
+        fare_inr: fareInr,
       });
     } finally {
       setSubmitting(false);
@@ -1672,6 +1680,24 @@ function OfferDrawer({
                   </span>
                 ))}
               </div>
+              <div className="fare-input-box">
+                <div>
+                  <span>RIDE FARE PER SEAT (₹)</span>
+                  <small>Exact amount passengers will pay per seat (no hidden fees)</small>
+                </div>
+                <div className="fare-input-control">
+                  <span>₹</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={5000}
+                    step={5}
+                    value={fareInr}
+                    onChange={(e) => setFareInr(Math.max(0, Number(e.target.value)))}
+                    aria-label="Ride fare per seat in rupees"
+                  />
+                </div>
+              </div>
             </>
           )}
 
@@ -1759,7 +1785,7 @@ function OfferDrawer({
                   <span>
                     <small>CAPACITY</small>
                     <strong>
-                      {seats} available {seats === 1 ? "seat" : "seats"}
+                      {seats} {seats === 1 ? "seat" : "seats"} · ₹{fareInr}/seat
                     </strong>
                   </span>
                 </div>
@@ -2120,8 +2146,17 @@ export default function App() {
   const [active, setActive] = useState(() => (isAdminPath() ? "admin" : "home"));
   const [offerOpen, setOfferOpen] = useState(false);
   const [verifyPopupOpen, setVerifyPopupOpen] = useState(false);
+  const [bookingMatch, setBookingMatch] = useState<MatchCardOut | null>(null);
   const [rebalanceOpen, setRebalanceOpen] = useState(false);
   const [feedbackTrip, setFeedbackTrip] = useState<TripTimelineItem | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [toast, setToast] = useState("");
   const isAdmin = isAdminUser(user);
 
@@ -2338,10 +2373,11 @@ export default function App() {
     setActive("home");
   };
 
-  const handleRequestRide = async (match: MatchCardOut) => {
+  const handleRequestRide = async (match: MatchCardOut, seatsRequested = 1) => {
+    const totalFare = Math.round(Number(match.fare_inr ?? 50) * seatsRequested);
     if (!backendConnected) {
       setRequestedTripIds((prev) => new Set(prev).add(match.trip_id));
-      notify(`Ride request sent to ${match.driver.full_name}`);
+      notify(`Booking request sent to ${match.driver.full_name} (Total: ₹${totalFare})`);
       return;
     }
     setRequestingTripId(match.trip_id);
@@ -2350,9 +2386,10 @@ export default function App() {
         trip_id: match.trip_id,
         pickup_name: pickup.name,
         dropoff_name: dropoff.name,
+        seats_requested: seatsRequested,
       });
       setRequestedTripIds((prev) => new Set(prev).add(match.trip_id));
-      notify(`Ride request sent to ${match.driver.full_name}`);
+      notify(`Booking request sent to ${match.driver.full_name} (Total: ₹${totalFare})`);
       const updatedTrips = await api.getMyTrips();
       setTrips(updatedTrips);
     } catch (err) {
@@ -2727,7 +2764,7 @@ export default function App() {
           departureTime={searchTime}
           onChangeDepartureTime={setSearchTime}
           matches={matches}
-          onRequestRide={(m) => void handleRequestRide(m)}
+          onRequestRide={(m) => setBookingMatch(m)}
           requestingTripId={requestingTripId}
           requestedTripIds={requestedTripIds}
         />
@@ -2746,7 +2783,7 @@ export default function App() {
           maxDetour={maxDetour}
           setMaxDetour={setMaxDetour}
           onSearch={() => void refreshMatches()}
-          onRequestRide={(m) => void handleRequestRide(m)}
+          onRequestRide={(m) => setBookingMatch(m)}
           requestingTripId={requestingTripId}
           requestedTripIds={requestedTripIds}
           loading={searchLoading}
@@ -2757,7 +2794,21 @@ export default function App() {
           offeredRides={offeredRides}
           requests={rideRequests}
           onAccept={(id) => void handleAcceptRequest(id)}
-          onReject={(id) => void handleRejectRequest(id)}
+          onReject={(id) => {
+            const target = rideRequests.find((r) => r.id === id);
+            const isAccepted = target?.status === "accepted";
+            setConfirmAction({
+              title: isAccepted ? "Remove Passenger?" : "Decline Ride Request?",
+              message: target
+                ? isAccepted
+                  ? `Remove ${target.requesterName} from this ride? Their confirmed seat will be released.`
+                  : `Decline ${target.requesterName}'s ride request?`
+                : "Decline this ride request?",
+              confirmLabel: isAccepted ? "Remove Passenger" : "Decline Request",
+              danger: true,
+              onConfirm: () => handleRejectRequest(id),
+            });
+          }}
           onResetStatus={handleResetRequestStatus}
           onToggleRidePaused={handleToggleRidePaused}
           onOpenOffer={() => setOfferOpen(true)}
@@ -2770,7 +2821,16 @@ export default function App() {
           rideRequests={rideRequests}
           openOffer={() => setOfferOpen(true)}
           onManageRequests={() => navigateTo("requests")}
-          onCancelTrip={(id) => void handleCancelTrip(id)}
+          onCancelTrip={(id) =>
+            setConfirmAction({
+              title: "Cancel This Trip?",
+              message:
+                "Are you sure you want to cancel this trip? Any confirmed passengers will be notified and queued for rebalancing.",
+              confirmLabel: "Cancel Trip",
+              danger: true,
+              onConfirm: () => handleCancelTrip(id),
+            })
+          }
           onCompleteTrip={(id) => void handleCompleteTrip(id)}
           onRateTrip={(trip) => setFeedbackTrip(trip)}
         />
@@ -2825,11 +2885,41 @@ export default function App() {
           onSubmit={handleSubmitFeedback}
         />
       )}
+      {bookingMatch && (
+        <DriverBookingModal
+          match={bookingMatch}
+          pickupName={pickup.name}
+          dropoffName={dropoff.name}
+          backendConnected={backendConnected}
+          alreadyRequested={requestedTripIds.has(bookingMatch.trip_id)}
+          onClose={() => setBookingMatch(null)}
+          onConfirmBooking={handleRequestRide}
+        />
+      )}
       {rebalanceOpen && (
         <RebalanceModal
           close={() => setRebalanceOpen(false)}
           events={rebalanceEvents}
           onAccept={handleAcceptRebalance}
+        />
+      )}
+      {confirmAction && (
+        <ConfirmDialog
+          title={confirmAction.title}
+          message={confirmAction.message}
+          confirmLabel={confirmAction.confirmLabel}
+          danger={confirmAction.danger}
+          busy={confirmBusy}
+          onCancel={() => !confirmBusy && setConfirmAction(null)}
+          onConfirm={async () => {
+            setConfirmBusy(true);
+            try {
+              await confirmAction.onConfirm();
+              setConfirmAction(null);
+            } finally {
+              setConfirmBusy(false);
+            }
+          }}
         />
       )}
       {toast && (

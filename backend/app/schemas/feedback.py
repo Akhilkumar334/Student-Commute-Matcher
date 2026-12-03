@@ -6,6 +6,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.user import VehicleOut
+
 
 class FeedbackCreate(BaseModel):
     trip_id: str
@@ -35,6 +37,10 @@ class DriverProfileOut(BaseModel):
     id: str
     full_name: str
     initials: str
+    email: str | None = None
+    phone: str | None = None
+    bio: str | None = None
+    profession: str = "student"
     campus_name: str
     department: str | None = None
     academic_year: str | None = None
@@ -46,4 +52,6 @@ class DriverProfileOut(BaseModel):
     rating_count: int
     negative_report_count: int
     shared_trips_count: int
+    completed_rides_count: int = 0
+    vehicles: list[VehicleOut] = Field(default_factory=list)
     feedbacks: list[FeedbackOut] = Field(default_factory=list)

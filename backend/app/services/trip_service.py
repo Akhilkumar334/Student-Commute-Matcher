@@ -118,6 +118,7 @@ async def create_trip(
         "has_ac": payload.has_ac if payload.vehicle_type == "car" else False,
         "vehicle_type": payload.vehicle_type,
         "is_paused": False,
+        "fare_inr": str(payload.fare_inr),
         "estimated_distance_km": distance_km,
         "estimated_saving_inr": str(saving_per_seat),
         "estimated_co2_kg": co2_kg,
@@ -187,6 +188,8 @@ async def request_ride(
         max_detour_km=max(float(trip.get("max_detour_km", 2.0)), 5.0),
     )
 
+    trip_fare = Decimal(str(trip.get("fare_inr", "50.00")))
+    total_fare = trip_fare * payload.seats_requested
     req_id = str(uuid.uuid4())
     req_doc = {
         "id": req_id,
@@ -197,6 +200,9 @@ async def request_ride(
         "pickup_lat": payload.pickup_lat,
         "pickup_lng": payload.pickup_lng,
         "dropoff_name": payload.dropoff_name,
+        "seats_requested": payload.seats_requested,
+        "fare_inr": str(trip_fare),
+        "total_fare_inr": str(total_fare),
         "match_score": eval_result.match_score if eval_result else 88,
         "route_overlap_pct": eval_result.route_overlap_pct if eval_result else 90,
         "time_compatibility_pct": eval_result.time_compatibility_pct if eval_result else 90,
@@ -414,6 +420,7 @@ def _trip_to_timeline_item(
         vehicle_type=trip.get("vehicle_type", "car"),
         has_ac=bool(trip.get("has_ac", True)),
         is_paused=bool(trip.get("is_paused", False)),
+        fare_inr=Decimal(str(trip.get("fare_inr", "50.00"))),
         status=trip["status"],
         request_id=user_request["id"] if user_request else None,
         request_status=user_request["status"] if user_request else None,

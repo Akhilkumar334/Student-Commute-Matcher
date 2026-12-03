@@ -77,6 +77,10 @@ export interface DriverProfileOut {
   id: string;
   full_name: string;
   initials: string;
+  email?: string | null;
+  phone?: string | null;
+  bio?: string | null;
+  profession?: string;
   campus_name: string;
   department: string | null;
   academic_year: string | null;
@@ -88,6 +92,8 @@ export interface DriverProfileOut {
   rating_count: number;
   negative_report_count: number;
   shared_trips_count: number;
+  completed_rides_count?: number;
+  vehicles?: VehicleOut[];
   feedbacks: FeedbackOut[];
 }
 
@@ -117,6 +123,7 @@ export interface MatchCardOut {
   total_seats: number;
   has_ac: boolean;
   vehicle_type: "car" | "bike";
+  fare_inr: string | number;
   estimated_saving_inr: string | number;
   explanation: string;
 }
@@ -170,6 +177,7 @@ export interface TripTimelineItem {
   match_score: number | null;
   estimated_saving_inr: string | number;
   estimated_co2_kg: number;
+  fare_inr?: string | number;
   passengers: PassengerChip[];
 }
 
@@ -280,4 +288,92 @@ export interface TripCreatePayload {
   max_detour_km: number;
   pickup_flexibility_min: number;
   has_ac: boolean;
+  fare_inr: number;
+}
+
+
+export interface AdminActivityItem {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle: string;
+  timestamp: string;
+}
+
+export interface AdminOverviewOut {
+  total_users: number;
+  pending_verifications: number;
+  verified_drivers: number;
+  flagged_drivers: number;
+  suspended_or_banned: number;
+  total_trips: number;
+  upcoming_trips: number;
+  active_trips: number;
+  completed_trips: number;
+  cancelled_trips: number;
+  total_bookings: number;
+  confirmed_bookings: number;
+  pending_bookings: number;
+  total_feedbacks: number;
+  negative_reports: number;
+  average_rating: number;
+  total_fare_volume_inr: string | number;
+  recent_activities: AdminActivityItem[];
+}
+
+export interface AdminTripOut {
+  id: string;
+  driver_id: string;
+  driver_name: string;
+  driver_email: string | null;
+  driver_verified: boolean;
+  origin_name: string;
+  destination_name: string;
+  departure_at: string;
+  vehicle_type: string;
+  total_seats: number;
+  available_seats: number;
+  fare_inr: string | number;
+  has_ac: boolean;
+  status: string;
+  bookings_count: number;
+  created_at: string;
+}
+
+export interface AdminBookingOut {
+  id: string;
+  trip_id: string;
+  passenger_id: string;
+  passenger_name: string;
+  passenger_email: string | null;
+  driver_id: string;
+  driver_name: string;
+  origin_name: string;
+  destination_name: string;
+  pickup_name: string;
+  dropoff_name: string;
+  seats_requested: number;
+  fare_inr: string | number;
+  total_fare_inr: string | number;
+  status: string;
+  trip_status: string;
+  created_at: string;
+}
+
+export interface AdminFeedbackItemOut {
+  id: string;
+  trip_id: string;
+  driver_id: string;
+  driver_name: string;
+  driver_negative_reports: number;
+  driver_is_suspended: boolean;
+  driver_is_banned: boolean;
+  passenger_id: string;
+  passenger_name: string;
+  passenger_initials: string;
+  rating: number;
+  comment: string;
+  is_negative_report: boolean;
+  report_reason: string | null;
+  created_at: string;
 }
