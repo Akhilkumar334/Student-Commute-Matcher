@@ -3,6 +3,7 @@ import type {
   CommunityImpactOut,
   HomeDashboardOut,
   ImpactSummaryOut,
+  IncomingRequestsResponse,
   MatchCardOut,
   RebalanceEventOut,
   TripCreatePayload,
@@ -96,6 +97,18 @@ export const api = {
     apiFetch<{ id: string; status: string }>("/ride-requests", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  getIncomingRequests: () => apiFetch<IncomingRequestsResponse>("/ride-requests/incoming"),
+
+  acceptRideRequest: (requestId: string) =>
+    apiFetch<{ id: string; status: string }>(`/ride-requests/${requestId}/accept`, {
+      method: "POST",
+    }),
+
+  declineRideRequest: (requestId: string) =>
+    apiFetch<{ id: string; status: string }>(`/ride-requests/${requestId}/decline`, {
+      method: "POST",
     }),
 
   getRebalanceEvents: () => apiFetch<RebalanceEventOut[]>("/rebalance/events"),

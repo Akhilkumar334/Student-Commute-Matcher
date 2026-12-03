@@ -105,3 +105,9 @@ async def test_rebalance_accept_and_impact_endpoints(client: AsyncClient) -> Non
     community_resp = await client.get("/api/v1/impact/community", headers=ADITYA_HEADERS)
     assert community_resp.status_code == 200
     assert community_resp.json()["campus_name"] == "RBU Campus"
+
+    incoming_resp = await client.get("/api/v1/ride-requests/incoming", headers=ADITYA_HEADERS)
+    assert incoming_resp.status_code == 200
+    incoming = incoming_resp.json()
+    assert len(incoming["offered_rides"]) >= 1
+    assert len(incoming["requests"]) >= 1

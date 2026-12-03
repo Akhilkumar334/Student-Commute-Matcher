@@ -116,3 +116,26 @@ class TripsListResponse(BaseModel):
     active: list[TripTimelineItem]
     completed: list[TripTimelineItem]
     cancelled: list[TripTimelineItem]
+
+
+class IncomingRideRequestItem(BaseModel):
+    id: uuid.UUID
+    trip_id: uuid.UUID
+    requester_name: str
+    requester_initials: str
+    requester_tone: str
+    campus_name: str
+    shared_trips_count: int
+    pickup_name: str
+    detour_km: float
+    route_overlap_pct: int
+    match_score: int
+    seats_requested: int = 1
+    status: str
+    estimated_saving_inr: Decimal
+    created_at: datetime
+
+
+class IncomingRequestsResponse(BaseModel):
+    offered_rides: list[TripTimelineItem]
+    requests: list[IncomingRideRequestItem]

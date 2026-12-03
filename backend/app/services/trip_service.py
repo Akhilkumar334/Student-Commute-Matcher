@@ -13,6 +13,8 @@ from sqlalchemy.orm import selectinload
 from app.models import ImpactRecord, RequestStatus, RideRequest, Trip, TripStatus, User
 from app.schemas.trip import (
     DriverSummary,
+    IncomingRequestsResponse,
+    IncomingRideRequestItem,
     PassengerChip,
     RideRequestCreate,
     TripCreate,
@@ -327,3 +329,51 @@ async def list_my_trips(db: AsyncSession, user: User) -> TripsListResponse:
         completed=completed,
         cancelled=cancelled,
     )
+
+
+async def list_incoming_requests(db: AsyncSession, driver: User) -> IncomingRequestsResponse:
+    """Fetch offered trips driven by the user and their incoming passenger requests."""
+    stmt = (
+        select(Trip)
+        .options(selectinload(Trip.ride_requests).selectinload(RideRequest.passenger))
+        .where(
+            Trip.driver_id == driver.id,
+            Trip.status.in_([TripStatus.UPCOMING.value, TripStatus.ACTIVE.value]),
+        )
+        .order_by(Trip.departure_at.asc())
+    )
+    trips = (await db.execute(stmt)).scalars().all()
+
+    offered_rides = [_trip_to_timeline_item(t, role="driver") for t in trips]
+    requests: list[IncomingRideRequestItem] = []
+
+    for trip in trips:
+        for req in trip.ride_requests:
+            if req.status not in (
+                RequestStatus.REQUESTED.value,
+                RequestStatus.CONFIRMED.value,
+                RequestStatus.DECLINED.value,
+            ):
+                continue
+            requests.append(
+                IncomingRideRequestItem(
+                    id=req.id,
+                    trip_id=trip.id,
+                    requester_name=req.passenger.full_name,
+                    requester_initials=req.passenger.initials,
+                    requester_tone=req.passenger.avatar_tone,
+                    campus_name=req.passenger.campus_name,
+                    shared_trips_count=req.passenger.shared_trips_count,
+                    pickup_name=req.pickup_name,
+                    detour_km=req.detour_km,
+                    route_overlap_pct=req.route_overlap_pct,
+                    match_score=req.match_score,
+                    seats_requested=1,
+                    status=req.status,
+                    estimated_saving_inr=req.estimated_saving_inr,
+                    created_at=req.created_at,
+                )
+            )
+
+    requests.sort(key=lambda r: r.created_at, reverse=True)
+    return IncomingRequestsResponse(offered_rides=offered_rides, requests=requests)

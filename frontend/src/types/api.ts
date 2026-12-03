@@ -123,6 +123,29 @@ export interface TripsListResponse {
   cancelled: TripTimelineItem[];
 }
 
+export interface IncomingRideRequestItem {
+  id: string;
+  trip_id: string;
+  requester_name: string;
+  requester_initials: string;
+  requester_tone: "green" | "sand" | "blue";
+  campus_name: string;
+  shared_trips_count: number;
+  pickup_name: string;
+  detour_km: number;
+  route_overlap_pct: number;
+  match_score: number;
+  seats_requested: number;
+  status: string;
+  estimated_saving_inr: string | number;
+  created_at: string;
+}
+
+export interface IncomingRequestsResponse {
+  offered_rides: TripTimelineItem[];
+  requests: IncomingRideRequestItem[];
+}
+
 export interface RebalanceCandidate {
   trip_id: string;
   driver_name: string;

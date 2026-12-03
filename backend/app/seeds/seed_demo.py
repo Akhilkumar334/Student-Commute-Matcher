@@ -240,11 +240,58 @@ async def seed_demo_data(db: AsyncSession) -> None:
         status=TripStatus.CANCELLED.value,
     )
 
-    db.add_all([aman_trip, neha_trip, arjun_trip, completed_trip, cancelled_trip])
+    aditya_evening_trip = Trip(
+        driver_id=aditya.id,
+        origin_name="RBU Campus",
+        origin_landmark="North Gate",
+        origin_lat=32.1850,
+        origin_lng=76.3950,
+        destination_name="Palampur",
+        destination_gate="Bus Stand",
+        dest_lat=32.1140,
+        dest_lng=76.5320,
+        departure_at=today_8am + timedelta(hours=9, minutes=15),
+        total_seats=3,
+        available_seats=2,
+        max_detour_km=2.0,
+        pickup_flexibility_min=15,
+        has_ac=True,
+        vehicle_type="car",
+        estimated_distance_km=16.0,
+        estimated_saving_inr=Decimal("42.00"),
+        estimated_co2_kg=2.4,
+        status=TripStatus.UPCOMING.value,
+    )
+
+    db.add_all([aman_trip, neha_trip, arjun_trip, completed_trip, cancelled_trip, aditya_evening_trip])
     await db.flush()
 
     db.add_all(
         [
+            RideRequest(
+                trip_id=aditya_evening_trip.id,
+                passenger_id=rohan.id,
+                pickup_name="Holta Camp Gate",
+                dropoff_name="Palampur",
+                match_score=92,
+                route_overlap_pct=94,
+                time_compatibility_pct=90,
+                detour_km=0.7,
+                estimated_saving_inr=Decimal("42.00"),
+                status=RequestStatus.REQUESTED.value,
+            ),
+            RideRequest(
+                trip_id=aditya_evening_trip.id,
+                passenger_id=neha.id,
+                pickup_name="Maranda Chowk",
+                dropoff_name="Palampur",
+                match_score=93,
+                route_overlap_pct=95,
+                time_compatibility_pct=91,
+                detour_km=0.5,
+                estimated_saving_inr=Decimal("45.00"),
+                status=RequestStatus.CONFIRMED.value,
+            ),
             RideRequest(
                 trip_id=aman_trip.id,
                 passenger_id=aditya.id,

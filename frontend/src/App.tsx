@@ -1,75 +1,30 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/client";
 import AuthScreen from "./components/AuthScreen";
+import {
+  ProviderDashboardSection,
+  RideRequestsPage,
+} from "./components/ProviderRequests";
+import { Button, Icon, MatchRing, type IconName } from "./components/ui";
 import { getStoredToken, logoutSession } from "./lib/firebase";
 import type {
   CommunityImpactOut,
   HomeDashboardOut,
   ImpactSummaryOut,
+  IncomingRequestsResponse,
   MatchCardOut,
   RebalanceEventOut,
   TripsListResponse,
   TripTimelineItem,
   UserOut,
 } from "./types/api";
-
-type IconName =
-  | "home"
-  | "search"
-  | "calendar"
-  | "leaf"
-  | "user"
-  | "bell"
-  | "arrow"
-  | "car"
-  | "clock"
-  | "pin"
-  | "users"
-  | "route"
-  | "shield"
-  | "spark"
-  | "chevron"
-  | "plus"
-  | "close";
-
-const paths: Record<IconName, ReactNode> = {
-  home: <><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10M9 20v-6h6v6"/></>,
-  search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,
-  calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,
-  leaf: <><path d="M20 4c-8 0-14 4-14 10 0 3 2 5 5 5 6 0 9-7 9-15Z"/><path d="M4 21c3-6 7-9 12-12"/></>,
-  user: <><circle cx="12" cy="8" r="4"/><path d="M4 21c.6-5 3.3-7 8-7s7.4 2 8 7"/></>,
-  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></>,
-  arrow: <><path d="M5 12h14M14 7l5 5-5 5"/></>,
-  car: <><path d="m5 11 2-5h10l2 5"/><rect x="3" y="10" width="18" height="8" rx="2"/><path d="M7 18v2M17 18v2M7 14h.01M17 14h.01"/></>,
-  clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
-  pin: <><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></>,
-  users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
-  route: <><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 17c0-5 12-5 12-10"/></>,
-  shield: <><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10Z"/><path d="m9 12 2 2 4-5"/></>,
-  spark: <><path d="m12 3 1.4 4.1L17 9l-3.6 1.9L12 15l-1.4-4.1L7 9l3.6-1.9L12 3ZM5 15l.8 2.2L8 18l-2.2.8L5 21l-.8-2.2L2 18l2.2-.8L5 15ZM19 13l.6 1.4L21 15l-1.4.6L19 17l-.6-1.4L17 15l1.4-.6L19 13Z"/></>,
-  chevron: <path d="m9 18 6-6-6-6"/>,
-  plus: <path d="M12 5v14M5 12h14"/>,
-  close: <path d="m6 6 12 12M18 6 6 18"/>,
-};
-
-function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
-  return (
-    <svg
-      className="icon"
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {paths[name]}
-    </svg>
-  );
-}
+import {
+  INITIAL_OFFERED_RIDES,
+  INITIAL_RIDE_REQUESTS,
+  type OfferedRide,
+  type RequestStatus,
+  type RideRequest,
+} from "./types/commute";
 
 function Logo() {
   return (
@@ -92,51 +47,15 @@ const navItems = [
   { id: "home", label: "Home", icon: "home" as IconName },
   { id: "find", label: "Find a Ride", short: "Find", icon: "search" as IconName },
   { id: "offer", label: "Offer a Ride", short: "Offer", icon: "plus" as IconName },
+  {
+    id: "requests",
+    label: "Ride Requests",
+    short: "Requests",
+    icon: "inbox" as IconName,
+  },
   { id: "trips", label: "My Trips", short: "Trips", icon: "calendar" as IconName },
   { id: "impact", label: "Impact", icon: "leaf" as IconName },
 ];
-
-function Button({
-  children,
-  variant = "primary",
-  icon,
-  onClick,
-  disabled = false,
-  type = "button",
-}: {
-  children: ReactNode;
-  variant?: "primary" | "secondary" | "text";
-  icon?: IconName;
-  onClick?: () => void;
-  disabled?: boolean;
-  type?: "button" | "submit";
-}) {
-  return (
-    <button
-      type={type}
-      className={`btn btn-${variant}`}
-      onClick={onClick}
-      disabled={disabled}
-    >
-      {children}
-      {icon && <Icon name={icon} size={18} />}
-    </button>
-  );
-}
-
-function MatchRing({ value, small = false }: { value: number; small?: boolean }) {
-  return (
-    <div
-      className={`match-ring ${small ? "small" : ""}`}
-      style={{ "--score": `${value * 3.6}deg` } as React.CSSProperties}
-    >
-      <div>
-        <strong>{value}%</strong>
-        <span>MATCH</span>
-      </div>
-    </div>
-  );
-}
 
 function RouteVisual({
   compact = false,
@@ -152,7 +71,10 @@ function RouteVisual({
   seats?: number;
 }) {
   return (
-    <div className={`route-visual ${compact ? "compact" : ""}`} aria-label={`Route map from ${origin} to ${destination}`}>
+    <div
+      className={`route-visual ${compact ? "compact" : ""}`}
+      aria-label={`Route map from ${origin} to ${destination}`}
+    >
       <svg viewBox="0 0 700 330" preserveAspectRatio="none" aria-hidden="true">
         <path className="road" d="M-20 250C95 235 105 102 220 126s142 135 252 75S563 59 728 92" />
         <path className="road thin" d="M76 355c40-103 114-94 175-155S350 60 413-30" />
@@ -212,18 +134,74 @@ function formatInr(val: string | number): string {
   return Math.round(num).toLocaleString("en-IN");
 }
 
+function mapIncomingToUi(
+  data: IncomingRequestsResponse,
+  pausedIds: Set<string>
+): { rides: OfferedRide[]; requests: RideRequest[] } {
+  const rides: OfferedRide[] = data.offered_rides.map((t) => {
+    const dt = new Date(t.departure_at);
+    return {
+      id: t.id,
+      origin: t.origin_name,
+      originDetail: t.origin_landmark || "Pickup Stop",
+      destination: t.destination_name,
+      destinationDetail: t.destination_gate || "Main Gate",
+      dateLabel: dt.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }),
+      departureTime: dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }),
+      vehicleType: t.vehicle_type === "bike" ? "Bike" : "Car",
+      totalSeats: t.total_seats,
+      maxDetourKm: 2,
+      pickupFlexibilityMin: 15,
+      airConditioned: t.has_ac,
+      paused: pausedIds.has(t.id),
+    };
+  });
+
+  const statusMap: Record<string, RequestStatus> = {
+    requested: "pending",
+    confirmed: "accepted",
+    declined: "rejected",
+  };
+
+  const requests: RideRequest[] = data.requests.map((r) => ({
+    id: r.id,
+    rideId: r.trip_id,
+    requesterName: r.requester_name,
+    requesterInitials: r.requester_initials,
+    requesterTone: r.requester_tone,
+    department: `${r.campus_name.replace(" Campus", "")} Student`,
+    sharedTripsCount: r.shared_trips_count,
+    pickupPoint: r.pickup_name,
+    detourKm: r.detour_km,
+    overlapPercent: r.route_overlap_pct,
+    matchScore: r.match_score,
+    seatsRequested: r.seats_requested,
+    requestedAt: new Date(r.created_at).toLocaleTimeString("en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+    note: `Pickup near ${r.pickup_name}`,
+    status: statusMap[r.status] ?? "pending",
+    estimatedShareSaving: Math.round(Number(r.estimated_saving_inr) || 42),
+  }));
+
+  return { rides, requests };
+}
+
 function Header({
   active,
   setActive,
   showRebalance,
   user,
   hasUnread,
+  pendingCount,
 }: {
   active: string;
   setActive: (id: string) => void;
   showRebalance: () => void;
   user: UserOut;
   hasUnread: boolean;
+  pendingCount: number;
 }) {
   const firstName = user.full_name.split(" ")[0] || user.full_name;
   return (
@@ -234,15 +212,20 @@ function Header({
           {navItems.map((item) => (
             <button
               key={item.id}
+              type="button"
               className={active === item.id ? "active" : ""}
               onClick={() => setActive(item.id)}
             >
               {item.label}
+              {item.id === "requests" && pendingCount > 0 && (
+                <span className="nav-badge">{pendingCount}</span>
+              )}
             </button>
           ))}
         </nav>
         <div className="header-actions">
           <button
+            type="button"
             className="icon-btn notification"
             onClick={showRebalance}
             aria-label="Notifications"
@@ -251,6 +234,7 @@ function Header({
             {hasUnread && <span />}
           </button>
           <button
+            type="button"
             className="profile-btn"
             aria-label="Profile"
             onClick={() => setActive("profile")}
@@ -270,14 +254,21 @@ function Header({
           .map((item) => (
             <button
               key={item.id}
+              type="button"
               className={active === item.id ? "active" : ""}
               onClick={() => setActive(item.id)}
             >
-              <Icon name={item.icon} />
+              <span className="mobile-nav-icon">
+                <Icon name={item.icon} />
+                {item.id === "requests" && pendingCount > 0 && (
+                  <b className="mobile-nav-badge">{pendingCount}</b>
+                )}
+              </span>
               <span>{item.short || item.label}</span>
             </button>
           ))}
         <button
+          type="button"
           className={active === "profile" ? "active" : ""}
           onClick={() => setActive("profile")}
         >
@@ -320,11 +311,19 @@ function Home({
   openOffer,
   dashboard,
   user,
+  offeredRides,
+  rideRequests,
+  onAcceptRequest,
+  onRejectRequest,
 }: {
   setActive: (id: string) => void;
   openOffer: () => void;
   dashboard: HomeDashboardOut | null;
   user: UserOut;
+  offeredRides: OfferedRide[];
+  rideRequests: RideRequest[];
+  onAcceptRequest: (id: string) => void;
+  onRejectRequest: (id: string) => void;
 }) {
   const todayLabel = new Date().toLocaleDateString("en-US", {
     weekday: "long",
@@ -373,7 +372,7 @@ function Home({
           <div className="departure">
             <Icon name="clock" size={18} />
             <span><small>DEPARTURE</small><strong>{depTime}</strong></span>
-            <button onClick={() => setActive("find")}>Change</button>
+            <button type="button" onClick={() => setActive("find")}>Change</button>
           </div>
           <div className="planner-actions">
             <Button onClick={() => setActive("find")} icon="arrow">Find My Ride</Button>
@@ -407,6 +406,15 @@ function Home({
       </section>
 
       <ImpactStrip dashboard={dashboard} />
+
+      <ProviderDashboardSection
+        offeredRides={offeredRides}
+        requests={rideRequests}
+        onAccept={onAcceptRequest}
+        onReject={onRejectRequest}
+        onManageAll={() => setActive("requests")}
+        onOpenOffer={openOffer}
+      />
 
       <section className="next-section">
         <div>
@@ -620,7 +628,7 @@ function FindRide({
               <h2>{matches.length} strong {matches.length === 1 ? "match" : "matches"}</h2>
               <p>Sorted by best overall compatibility</p>
             </div>
-            <button className="filter-btn" onClick={() => setShowFilters((s) => !s)}>
+            <button type="button" className="filter-btn" onClick={() => setShowFilters((s) => !s)}>
               Filters <span>{(acOnly ? 1 : 0) + (maxDetour < 5 ? 1 : 0)}</span>
             </button>
           </div>
@@ -644,7 +652,7 @@ function FindRide({
           <div className="map-top">
             <span><i></i>Your route</span>
             <span><i></i>Matched trips</span>
-            <button onClick={onSearch}>Refresh</button>
+            <button type="button" onClick={onSearch}>Refresh</button>
           </div>
           <RouteVisual
             origin={origin}
@@ -668,11 +676,13 @@ function FindRide({
 function Trips({
   trips,
   openOffer,
+  onManageRequests,
   onCancelTrip,
   onCompleteTrip,
 }: {
   trips: TripsListResponse | null;
   openOffer: () => void;
+  onManageRequests: () => void;
   onCancelTrip: (tripId: string) => void;
   onCompleteTrip: (tripId: string) => void;
 }) {
@@ -760,11 +770,12 @@ function Trips({
 
           {item.role === "driver" && item.status === "upcoming" ? (
             <div style={{ display: "flex", gap: "6px" }}>
+              <Button variant="text" onClick={onManageRequests}>Requests</Button>
               <Button variant="text" onClick={() => onCompleteTrip(item.id)}>Done</Button>
               <Button variant="secondary" onClick={() => onCancelTrip(item.id)}>Cancel</Button>
             </div>
           ) : (
-            <button className="round-arrow" aria-label="Trip details">
+            <button type="button" className="round-arrow" aria-label="Trip details">
               <Icon name="chevron" />
             </button>
           )}
@@ -784,13 +795,13 @@ function Trips({
         <Button icon="plus" onClick={openOffer}>Plan a Trip</Button>
       </div>
       <div className="tabs">
-        <button className={tab === "upcoming" ? "active" : ""} onClick={() => setTab("upcoming")}>
+        <button type="button" className={tab === "upcoming" ? "active" : ""} onClick={() => setTab("upcoming")}>
           Upcoming <span>{upcomingList.length}</span>
         </button>
-        <button className={tab === "active" ? "active" : ""} onClick={() => setTab("active")}>
+        <button type="button" className={tab === "active" ? "active" : ""} onClick={() => setTab("active")}>
           Active {activeList.length > 0 && <span>{activeList.length}</span>}
         </button>
-        <button className={tab === "completed" ? "active" : ""} onClick={() => setTab("completed")}>
+        <button type="button" className={tab === "completed" ? "active" : ""} onClick={() => setTab("completed")}>
           Completed <span>{completedList.length}</span>
         </button>
       </div>
@@ -850,7 +861,7 @@ function Impact({
               <span>WEEKLY SAVINGS</span>
               <strong>₹{thisWeek} <small>this week</small></strong>
             </div>
-            <button>Last {series.length} weeks <Icon name="chevron" size={14} /></button>
+            <button type="button">Last {series.length} weeks <Icon name="chevron" size={14} /></button>
           </div>
           <div className="bar-chart">
             {series.map((pt, i) => (
@@ -993,7 +1004,7 @@ function OfferDrawer({
             <span>OFFER A RIDE</span>
             <strong>Register your commute</strong>
           </div>
-          <button className="icon-btn" onClick={close}><Icon name="close" /></button>
+          <button type="button" className="icon-btn" onClick={close}><Icon name="close" /></button>
         </div>
         <div className="stepper">
           {["Route", "Vehicle", "Preferences", "Review"].map((label, i) => (
@@ -1087,19 +1098,9 @@ function OfferDrawer({
                   <strong>How many students can join?</strong>
                 </div>
                 <div>
-                  <button
-                    type="button"
-                    onClick={() => setSeats((s) => Math.max(1, s - 1))}
-                  >
-                    −
-                  </button>
+                  <button type="button" onClick={() => setSeats((s) => Math.max(1, s - 1))}>−</button>
                   <strong>{seats}</strong>
-                  <button
-                    type="button"
-                    onClick={() => setSeats((s) => Math.min(maxAllowedSeats, s + 1))}
-                  >
-                    +
-                  </button>
+                  <button type="button" onClick={() => setSeats((s) => Math.min(maxAllowedSeats, s + 1))}>+</button>
                 </div>
               </div>
               <div className="seat-map">
@@ -1235,7 +1236,7 @@ function RebalanceModal({
   return (
     <div className="overlay rebalance-overlay" onMouseDown={close}>
       <section className="rebalance-modal" onMouseDown={(e) => e.stopPropagation()}>
-        <button className="icon-btn close-modal" onClick={close}><Icon name="close" /></button>
+        <button type="button" className="icon-btn close-modal" onClick={close}><Icon name="close" /></button>
 
         {!pendingEvent ? (
           <div className="success-state">
@@ -1413,6 +1414,10 @@ export default function App() {
   const [impact, setImpact] = useState<ImpactSummaryOut | null>(null);
   const [community, setCommunity] = useState<CommunityImpactOut | null>(null);
 
+  const [offeredRides, setOfferedRides] = useState<OfferedRide[]>(INITIAL_OFFERED_RIDES);
+  const [rideRequests, setRideRequests] = useState<RideRequest[]>(INITIAL_RIDE_REQUESTS);
+  const [pausedRideIds, setPausedRideIds] = useState<Set<string>>(new Set());
+
   const [searchOrigin, setSearchOrigin] = useState("Palampur");
   const [searchDest, setSearchDest] = useState("RBU Campus");
   const [searchTime, setSearchTime] = useState("08:00");
@@ -1456,28 +1461,38 @@ export default function App() {
     [searchOrigin, searchDest, searchTime, maxDetour, acOnly]
   );
 
-  const hydrateWorkspace = useCallback(async (loggedInUser: UserOut) => {
-    const origin = loggedInUser.commute_preference?.default_origin ?? loggedInUser.home_area;
-    const dest = loggedInUser.commute_preference?.default_destination ?? loggedInUser.campus_name;
-    setSearchOrigin(origin);
-    setSearchDest(dest);
+  const hydrateWorkspace = useCallback(
+    async (loggedInUser: UserOut) => {
+      const origin = loggedInUser.commute_preference?.default_origin ?? loggedInUser.home_area;
+      const dest = loggedInUser.commute_preference?.default_destination ?? loggedInUser.campus_name;
+      setSearchOrigin(origin);
+      setSearchDest(dest);
 
-    const [dashRes, matchesRes, tripsRes, rebRes, impRes, commRes] = await Promise.allSettled([
-      api.getHomeDashboard(),
-      api.searchMatches({ origin, destination: dest, maxDetourKm: 5.0 }),
-      api.getMyTrips(),
-      api.getRebalanceEvents(),
-      api.getImpactSummary(8),
-      api.getCommunityImpact(),
-    ]);
+      const [dashRes, matchesRes, tripsRes, incRes, rebRes, impRes, commRes] =
+        await Promise.allSettled([
+          api.getHomeDashboard(),
+          api.searchMatches({ origin, destination: dest, maxDetourKm: 5.0 }),
+          api.getMyTrips(),
+          api.getIncomingRequests(),
+          api.getRebalanceEvents(),
+          api.getImpactSummary(8),
+          api.getCommunityImpact(),
+        ]);
 
-    if (dashRes.status === "fulfilled") setDashboard(dashRes.value);
-    if (matchesRes.status === "fulfilled") setMatches(matchesRes.value);
-    if (tripsRes.status === "fulfilled") setTrips(tripsRes.value);
-    if (rebRes.status === "fulfilled") setRebalanceEvents(rebRes.value);
-    if (impRes.status === "fulfilled") setImpact(impRes.value);
-    if (commRes.status === "fulfilled") setCommunity(commRes.value);
-  }, []);
+      if (dashRes.status === "fulfilled") setDashboard(dashRes.value);
+      if (matchesRes.status === "fulfilled") setMatches(matchesRes.value);
+      if (tripsRes.status === "fulfilled") setTrips(tripsRes.value);
+      if (incRes.status === "fulfilled" && incRes.value.offered_rides.length > 0) {
+        const mapped = mapIncomingToUi(incRes.value, pausedRideIds);
+        setOfferedRides(mapped.rides);
+        setRideRequests(mapped.requests);
+      }
+      if (rebRes.status === "fulfilled") setRebalanceEvents(rebRes.value);
+      if (impRes.status === "fulfilled") setImpact(impRes.value);
+      if (commRes.status === "fulfilled") setCommunity(commRes.value);
+    },
+    [pausedRideIds]
+  );
 
   useEffect(() => {
     const existingToken = getStoredToken();
@@ -1545,6 +1560,72 @@ export default function App() {
     }
   };
 
+  const handleAcceptRequest = async (requestId: string) => {
+    const target = rideRequests.find((r) => r.id === requestId);
+    try {
+      await api.acceptRideRequest(requestId);
+      setRideRequests((prev) =>
+        prev.map((r) => (r.id === requestId ? { ...r, status: "accepted" } : r))
+      );
+      notify(`Accepted ${target?.requesterName ?? "student"}`);
+      if (user) {
+        const [tripsRes, incRes] = await Promise.allSettled([
+          api.getMyTrips(),
+          api.getIncomingRequests(),
+        ]);
+        if (tripsRes.status === "fulfilled") setTrips(tripsRes.value);
+        if (incRes.status === "fulfilled" && incRes.value.offered_rides.length > 0) {
+          const mapped = mapIncomingToUi(incRes.value, pausedRideIds);
+          setOfferedRides(mapped.rides);
+          setRideRequests(mapped.requests);
+        }
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not accept request");
+    }
+  };
+
+  const handleRejectRequest = async (requestId: string) => {
+    const target = rideRequests.find((r) => r.id === requestId);
+    try {
+      await api.declineRideRequest(requestId);
+      setRideRequests((prev) =>
+        prev.map((r) => (r.id === requestId ? { ...r, status: "rejected" } : r))
+      );
+      notify(`Declined ${target?.requesterName ?? "student"}'s request`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not decline request");
+    }
+  };
+
+  const handleResetRequestStatus = (requestId: string) => {
+    const target = rideRequests.find((r) => r.id === requestId);
+    if (!target) return;
+    setRideRequests((prev) =>
+      prev.map((r) => (r.id === requestId ? { ...r, status: "pending" } : r))
+    );
+    notify(`Moved ${target.requesterName}'s request back to pending`);
+  };
+
+  const handleToggleRidePaused = (rideId: string) => {
+    const target = offeredRides.find((r) => r.id === rideId);
+    if (!target) return;
+    setPausedRideIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(rideId)) next.delete(rideId);
+      else next.add(rideId);
+      return next;
+    });
+    setOfferedRides((prev) =>
+      prev.map((r) => (r.id === rideId ? { ...r, paused: !r.paused } : r))
+    );
+    notify(
+      target.paused
+        ? `Reopened bookings for ${target.origin} → ${target.destination}`
+        : `Paused bookings for ${target.origin} → ${target.destination}`
+    );
+  };
+
   const handleCancelTrip = async (tripId: string) => {
     try {
       const events = await api.cancelTrip(tripId);
@@ -1608,6 +1689,7 @@ export default function App() {
     return <AuthScreen onAuthenticate={handleAuthenticate} />;
   }
 
+  const pendingRequestsCount = rideRequests.filter((r) => r.status === "pending").length;
   const hasUnread =
     (dashboard?.unread_notifications ?? 0) > 0 ||
     rebalanceEvents.some((e) => e.status === "pending");
@@ -1620,6 +1702,7 @@ export default function App() {
         showRebalance={() => setRebalanceOpen(true)}
         user={user}
         hasUnread={hasUnread}
+        pendingCount={pendingRequestsCount}
       />
       {active === "home" && (
         <Home
@@ -1627,6 +1710,10 @@ export default function App() {
           openOffer={() => setOfferOpen(true)}
           dashboard={dashboard}
           user={user}
+          offeredRides={offeredRides}
+          rideRequests={rideRequests}
+          onAcceptRequest={(id) => void handleAcceptRequest(id)}
+          onRejectRequest={(id) => void handleRejectRequest(id)}
         />
       )}
       {active === "find" && (
@@ -1649,10 +1736,22 @@ export default function App() {
           loading={searchLoading}
         />
       )}
+      {active === "requests" && (
+        <RideRequestsPage
+          offeredRides={offeredRides}
+          requests={rideRequests}
+          onAccept={(id) => void handleAcceptRequest(id)}
+          onReject={(id) => void handleRejectRequest(id)}
+          onResetStatus={handleResetRequestStatus}
+          onToggleRidePaused={handleToggleRidePaused}
+          onOpenOffer={() => setOfferOpen(true)}
+        />
+      )}
       {active === "trips" && (
         <Trips
           trips={trips}
           openOffer={() => setOfferOpen(true)}
+          onManageRequests={() => setActive("requests")}
           onCancelTrip={(id) => void handleCancelTrip(id)}
           onCompleteTrip={(id) => void handleCompleteTrip(id)}
         />
