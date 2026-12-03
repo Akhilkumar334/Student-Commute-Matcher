@@ -13,6 +13,14 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 UPLOAD_ROOT = Path("/tmp/uploads") if os.environ.get("VERCEL") else ROOT_DIR / "uploads"
 
 
+def _strip_outer_quotes(value: str) -> str:
+    """Strip matching surrounding single or double quotes from pasted env values."""
+    stripped = value.strip()
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in ("'", '"'):
+        return stripped[1:-1].strip()
+    return stripped
+
+
 class Settings(BaseSettings):
     """Runtime settings for FastAPI, Firebase Auth, and Cloud Firestore."""
 
@@ -38,20 +46,24 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8443",
         "http://localhost:5173",
     ]
+    ADMIN_IDS: list[str] = []
+    ADMIN_EMAILS: list[str] = []
     VERCEL: str = ""
 
     @property
     def service_account_raw(self) -> str:
         """Return whichever Firebase service-account env variable is populated."""
-        return (self.FIREBASE_CREDENTIALS_JSON or self.FIREBASE_SERVICE_ACCOUNT_KEY).strip()
+        return _strip_outer_quotes(self.FIREBASE_CREDENTIALS_JSON or self.FIREBASE_SERVICE_ACCOUNT_KEY)
 
-    @field_validator("CORS_ORIGINS", mode="before")
+    @field_validator("CORS_ORIGINS", "ADMIN_IDS", "ADMIN_EMAILS", mode="before")
     @classmethod
-    def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
+    def parse_string_list(cls, value: str | list[str]) -> list[str]:
         if isinstance(value, str):
-            stripped = value.strip()
+            stripped = _strip_outer_quotes(value)
+            if not stripped:
+                return []
             if stripped.startswith("["):
-                return json.loads(stripped)
+                return [str(item).strip() for item in json.loads(stripped) if str(item).strip()]
             return [item.strip() for item in stripped.split(",") if item.strip()]
         return value
 

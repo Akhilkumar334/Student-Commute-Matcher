@@ -42,3 +42,15 @@ async def test_auth_session_phone_provisions_new_user(client: AsyncClient) -> No
     assert data["full_name"] == "Priya Verma"
     assert data["initials"] == "PV"
     assert data["home_area"] == "Dharamshala"
+
+
+def test_settings_strips_outer_quotes_for_pasted_vercel_values() -> None:
+    from app.core.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        FIREBASE_SERVICE_ACCOUNT_KEY="'{\"project_id\": \"demo\"}'",
+        CORS_ORIGINS="'[\"http://localhost:8443\",\"https://*.vercel.app\"]'",
+    )
+    assert settings.service_account_raw == '{"project_id": "demo"}'
+    assert settings.CORS_ORIGINS == ["http://localhost:8443", "https://*.vercel.app"]

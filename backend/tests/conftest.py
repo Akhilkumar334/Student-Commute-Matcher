@@ -18,13 +18,19 @@ async def memory_store() -> AsyncGenerator[MemoryStore, None]:
     """Create a fresh seeded MemoryStore and enable AUTH_DEV_MODE for tests."""
     settings = get_settings()
     prev_dev_mode = settings.AUTH_DEV_MODE
+    prev_admin_ids = list(settings.ADMIN_IDS)
+    prev_admin_emails = list(settings.ADMIN_EMAILS)
     settings.AUTH_DEV_MODE = True
+    settings.ADMIN_IDS = []
+    settings.ADMIN_EMAILS = []
 
     store = MemoryStore()
     await seed_demo_data(store)
     yield store
 
     settings.AUTH_DEV_MODE = prev_dev_mode
+    settings.ADMIN_IDS = prev_admin_ids
+    settings.ADMIN_EMAILS = prev_admin_emails
 
 
 @pytest.fixture
