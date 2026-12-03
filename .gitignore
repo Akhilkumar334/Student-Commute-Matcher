@@ -3,6 +3,8 @@ dist/
 build/
 .cache/
 .env*
+!.env.example
+!frontend/.env.example
 .vite/
 vite.config.*.timestamp-*
 *.tsbuildinfo
@@ -12,6 +14,21 @@ logs/
 .claude-replay.*
 .tmp-*
 /.figma/design-context/
+
+# Python / FastAPI / Backend
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Vercel / Firebase
+.vercel/
+firebase-debug.log
+firebase-debug.*.log
 
 # Platform-managed agentplat state, not project source. In the
 # client-initiated single-repo workspace layout (make's `Path: "."` spec) the
