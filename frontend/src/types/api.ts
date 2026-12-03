@@ -34,6 +34,7 @@ export interface UserOut {
   is_verified: boolean;
   auth_provider: string;
   avatar_tone: string;
+  profile_picture?: string | null;
   shared_trips_count: number;
   department?: string | null;
   academic_year?: string | null;
@@ -106,6 +107,15 @@ export interface DriverSummary {
   campus_name: string;
   is_verified: boolean;
   avatar_tone: string;
+  profile_picture?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  driver_verification_status?: string;
+  student_verification_status?: string;
+  vehicle_label?: string | null;
+  vehicle_registration?: string | null;
+  vehicle_type?: string | null;
+  has_ac?: boolean | null;
   shared_trips_count: number;
 }
 
@@ -155,6 +165,11 @@ export interface PassengerChip {
   full_name: string;
   initials: string;
   status: string;
+  email?: string | null;
+  phone?: string | null;
+  profile_picture?: string | null;
+  seats_requested?: number;
+  pickup_name?: string | null;
 }
 
 export interface TripTimelineItem {
@@ -176,6 +191,10 @@ export interface TripTimelineItem {
   status: string;
   request_id: string | null;
   request_status: string | null;
+  pickup_name?: string | null;
+  dropoff_name?: string | null;
+  seats_requested?: number;
+  total_fare_inr?: string | number | null;
   has_feedback?: boolean;
   match_score: number | null;
   estimated_saving_inr: string | number;
@@ -199,6 +218,9 @@ export interface IncomingRideRequestItem {
   requester_name: string;
   requester_initials: string;
   requester_tone: "green" | "sand" | "blue";
+  requester_profile_picture?: string | null;
+  requester_email?: string | null;
+  requester_phone?: string | null;
   campus_name: string;
   shared_trips_count: number;
   pickup_name: string;

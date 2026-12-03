@@ -84,13 +84,14 @@ def score_trip_match(
     dest_lng: float,
     target_departure_at: datetime,
     max_detour_km: float,
+    strict_time: bool = True,
 ) -> MatchEvaluation | None:
     """Score a candidate trip dict against a rider query; returns None if filtered out."""
     trip_dep = parse_dt(trip["departure_at"])
     target_dep = parse_dt(target_departure_at)
     diff_min = round(abs((trip_dep - target_dep).total_seconds()) / 60)
     flex_limit = max(int(trip.get("pickup_flexibility_min", 10)), 30)
-    if diff_min > flex_limit:
+    if strict_time and diff_min > flex_limit:
         return None
 
     t_olat = float(trip.get("origin_lat", DEFAULT_ORIGIN_LAT))
@@ -111,18 +112,25 @@ def score_trip_match(
         return None
 
     corridor_len = max(1.0, haversine_km(t_olat, t_olng, t_dlat, t_dlng))
-    text_bonus = 6 if origin_name.strip().lower() in str(trip.get("origin_name", "")).lower() else 0
-    dest_match = destination_name.strip().lower() in str(trip.get("destination_name", "")).lower()
+    origin_q = origin_name.strip().lower()
+    dest_q = destination_name.strip().lower()
+    text_bonus = 6 if (origin_q and origin_q in str(trip.get("origin_name", "")).lower()) else 0
+    dest_match = (not dest_q) or (dest_q in str(trip.get("destination_name", "")).lower())
     if not dest_match and dest_offset_km > 8.0:
         return None
 
     raw_overlap = 96 - (detour_km / max(corridor_len, 8.0)) * 42 + (text_bonus * 0.3)
     route_overlap_pct = int(max(60, min(99, round(raw_overlap))))
-    time_compatibility_pct = int(max(55, min(100, round(100 - (diff_min / max(flex_limit, 1)) * 38))))
+    if diff_min <= flex_limit:
+        time_compatibility_pct = int(max(62, min(100, round(100 - (diff_min / max(flex_limit, 1)) * 38))))
+    else:
+        # Smooth decay for rides outside the tightest window so they remain discoverable
+        extra_hours = (diff_min - flex_limit) / 60.0
+        time_compatibility_pct = int(max(20, round(60 - min(40.0, extra_hours * 8.0))))
     detour_score = max(0.0, 100.0 - (detour_km / max(allowed_detour, 1.0)) * 45.0)
     match_score = int(
         max(
-            50,
+            40,
             min(
                 99,
                 round(0.50 * route_overlap_pct + 0.35 * time_compatibility_pct + 0.15 * detour_score),
@@ -193,20 +201,25 @@ async def search_matches(
             dest_lng=dest_lng,
             target_departure_at=target_departure_at,
             max_detour_km=max_detour_km,
+            strict_time=False,
         )
         if evaluated is None:
             continue
         preliminary.append((trip, evaluated))
-        if not trip.get("driver_summary"):
+        ds = trip.get("driver_summary") or {}
+        if not ds or (ds.get("email") is None and ds.get("phone") is None):
             missing_driver_ids.append(trip["driver_id"])
 
-    fetched_drivers = await store.get_docs_batch("users", missing_driver_ids)
+    fetched_drivers = await store.get_docs_batch("users", list(set(missing_driver_ids)))
 
     results: list[MatchCardOut] = []
     for trip, evaluated in preliminary:
-        driver_data = trip.get("driver_summary") or fetched_drivers.get(trip["driver_id"])
-        if driver_data is None:
+        live_driver = fetched_drivers.get(trip["driver_id"]) or {}
+        driver_data = {**(trip.get("driver_summary") or {}), **live_driver}
+        if not driver_data.get("id"):
             continue
+        vehicles = driver_data.get("vehicles") or []
+        default_vehicle = next((v for v in vehicles if v.get("is_default")), vehicles[0] if vehicles else None)
 
         dep_dt = parse_dt(trip["departure_at"])
         results.append(
@@ -216,10 +229,29 @@ async def search_matches(
                     id=driver_data["id"],
                     full_name=driver_data["full_name"],
                     initials=driver_data["initials"],
-                    campus_name=driver_data["campus_name"],
+                    campus_name=driver_data.get("campus_name", "RBU Campus"),
                     is_verified=driver_data.get("driver_verification_status") == "verified"
                     or bool(driver_data.get("is_verified", False)),
                     avatar_tone=driver_data.get("avatar_tone", "green"),
+                    profile_picture=driver_data.get("profile_picture"),
+                    email=driver_data.get("email"),
+                    phone=driver_data.get("phone"),
+                    driver_verification_status=driver_data.get("driver_verification_status", "unverified"),
+                    student_verification_status=driver_data.get("student_verification_status", "unverified"),
+                    vehicle_label=(
+                        default_vehicle.get("label") if default_vehicle else driver_data.get("vehicle_label")
+                    ),
+                    vehicle_registration=(
+                        default_vehicle.get("registration_number")
+                        if default_vehicle
+                        else driver_data.get("vehicle_registration")
+                    ),
+                    vehicle_type=(
+                        default_vehicle.get("vehicle_type") if default_vehicle else trip.get("vehicle_type")
+                    ),
+                    has_ac=(
+                        default_vehicle.get("has_ac") if default_vehicle else trip.get("has_ac")
+                    ),
                     shared_trips_count=int(driver_data.get("shared_trips_count", 0)),
                 ),
                 origin_name=trip["origin_name"],

@@ -27,6 +27,7 @@ class FirebaseIdentity:
     email: str | None = None
     phone: str | None = None
     name: str | None = None
+    picture: str | None = None
 
 
 _firebase_initialized = False
@@ -152,6 +153,7 @@ async def verify_firebase_token(token: str) -> FirebaseIdentity:
         email=decoded.get("email"),
         phone=decoded.get("phone_number"),
         name=decoded.get("name"),
+        picture=decoded.get("picture"),
     )
     exp = decoded.get("exp")
     if isinstance(exp, (int, float)):

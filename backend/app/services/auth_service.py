@@ -169,6 +169,7 @@ async def get_or_create_user_from_identity(
             "pending_dues_inr": "0.00",
             "auth_provider": identity.provider,
             "avatar_tone": "green",
+            "profile_picture": identity.picture,
             "shared_trips_count": 0,
             "fcm_token": None,
             "commute_preference": default_commute_preference(home_area, campus_name),
@@ -201,6 +202,8 @@ async def get_or_create_user_from_identity(
         )
     if "vehicles" not in user:
         updates["vehicles"] = []
+    if identity.picture and not user.get("profile_picture"):
+        updates["profile_picture"] = identity.picture
     if get_configured_admin_identifiers():
         candidate_user = {**user, **updates}
         effective_role = "admin" if is_admin_user(candidate_user) else "user"

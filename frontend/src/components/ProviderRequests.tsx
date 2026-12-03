@@ -56,7 +56,15 @@ function RideRequestCard({
     <article className={`request-card status-${request.status} ${compact ? "compact" : ""}`}>
       <div className="request-card-top">
         <div className={`avatar ${request.requesterTone}`}>
-          {request.requesterInitials}
+          {request.requesterProfilePicture ? (
+            <img
+              src={request.requesterProfilePicture}
+              alt={request.requesterName}
+              style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }}
+            />
+          ) : (
+            request.requesterInitials
+          )}
           <span>
             <Icon name="shield" size={10} />
           </span>
@@ -121,6 +129,36 @@ function RideRequestCard({
           <Icon name="spark" size={15} />
           <span>“{request.note}”</span>
         </p>
+      )}
+
+      {(request.requesterPhone || request.requesterEmail) && (
+        <div
+          className="booking-contact-row"
+          style={{
+            padding: "8px 12px",
+            borderRadius: "10px",
+            background: request.status === "accepted" ? "rgba(22, 163, 74, 0.08)" : "rgba(15, 23, 42, 0.04)",
+            marginBottom: "10px",
+            fontSize: "12px",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "12px",
+          }}
+        >
+          <span>
+            <strong>Passenger Contact:</strong>
+          </span>
+          {request.requesterPhone && (
+            <span>
+              Phone: <strong>{request.requesterPhone}</strong>
+            </span>
+          )}
+          {request.requesterEmail && (
+            <span>
+              Email: <strong>{request.requesterEmail}</strong>
+            </span>
+          )}
+        </div>
       )}
 
       <div className="request-footer">

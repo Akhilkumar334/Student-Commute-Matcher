@@ -35,13 +35,35 @@ from app.services.wallet_service import (
 
 def build_driver_summary_dict(driver: dict[str, Any]) -> dict[str, Any]:
     """Build serializable driver summary dict for embedding on trip documents."""
+    vehicles = driver.get("vehicles") or []
+    default_vehicle = next((v for v in vehicles if v.get("is_default")), vehicles[0] if vehicles else None)
     return {
         "id": driver["id"],
         "full_name": driver["full_name"],
         "initials": driver["initials"],
-        "campus_name": driver["campus_name"],
-        "is_verified": bool(driver.get("is_verified", True)),
+        "campus_name": driver.get("campus_name", "RBU Campus"),
+        "is_verified": driver.get("driver_verification_status") == "verified"
+        or bool(driver.get("is_verified", True)),
         "avatar_tone": driver.get("avatar_tone", "green"),
+        "profile_picture": driver.get("profile_picture"),
+        "email": driver.get("email"),
+        "phone": driver.get("phone"),
+        "driver_verification_status": driver.get("driver_verification_status", "unverified"),
+        "student_verification_status": driver.get("student_verification_status", "unverified"),
+        "vehicle_label": (
+            default_vehicle.get("label") if default_vehicle else driver.get("vehicle_label")
+        ),
+        "vehicle_registration": (
+            default_vehicle.get("registration_number")
+            if default_vehicle
+            else driver.get("vehicle_registration")
+        ),
+        "vehicle_type": (
+            default_vehicle.get("vehicle_type") if default_vehicle else driver.get("vehicle_type")
+        ),
+        "has_ac": (
+            default_vehicle.get("has_ac") if default_vehicle else driver.get("has_ac")
+        ),
         "shared_trips_count": int(driver.get("shared_trips_count", 0)),
     }
 
@@ -53,6 +75,9 @@ def build_passenger_summary_dict(passenger: dict[str, Any]) -> dict[str, Any]:
         "full_name": passenger["full_name"],
         "initials": passenger["initials"],
         "avatar_tone": passenger.get("avatar_tone", "green"),
+        "profile_picture": passenger.get("profile_picture"),
+        "email": passenger.get("email"),
+        "phone": passenger.get("phone"),
         "campus_name": passenger.get("campus_name", "RBU Campus"),
         "shared_trips_count": int(passenger.get("shared_trips_count", 0)),
     }
@@ -482,14 +507,21 @@ def _trip_to_timeline_item(
     for req in trip_requests:
         if req.get("status") not in ("confirmed", "requested", "completed"):
             continue
-        p = req.get("passenger_summary") or users_by_id.get(req["passenger_id"])
-        if p:
+        user_doc = users_by_id.get(req["passenger_id"], {})
+        summary = req.get("passenger_summary") or {}
+        p = {**summary, **{k: v for k, v in user_doc.items() if v is not None}}
+        if p.get("id"):
             passengers.append(
                 PassengerChip(
                     id=p["id"],
                     full_name=p["full_name"],
                     initials=p["initials"],
                     status=req["status"],
+                    email=p.get("email"),
+                    phone=p.get("phone"),
+                    profile_picture=p.get("profile_picture"),
+                    seats_requested=int(req.get("seats_requested", 1)),
+                    pickup_name=req.get("pickup_name"),
                 )
             )
 
@@ -519,6 +551,14 @@ def _trip_to_timeline_item(
         status=trip["status"],
         request_id=user_request["id"] if user_request else None,
         request_status=user_request["status"] if user_request else None,
+        pickup_name=user_request.get("pickup_name") if user_request else None,
+        dropoff_name=user_request.get("dropoff_name") if user_request else None,
+        seats_requested=int(user_request.get("seats_requested", 1)) if user_request else 1,
+        total_fare_inr=(
+            Decimal(str(user_request.get("total_fare_inr", trip.get("fare_inr", "50.00"))))
+            if user_request
+            else None
+        ),
         has_feedback=has_feedback,
         match_score=user_request.get("match_score") if user_request else None,
         estimated_saving_inr=Decimal(
@@ -564,16 +604,20 @@ async def list_my_trips(store: StoreProtocol, user: dict[str, Any]) -> TripsList
     for tid in active_driver_trip_ids[:10]:
         reqs_by_trip[tid] = await store.query_eq("ride_requests", "trip_id", tid)
 
-    # Batch-fetch any missing user docs only when embedded summaries are absent
+    # Batch-fetch user docs when embedded summaries are absent or lack contact/vehicle fields
     missing_user_ids: list[str] = []
     for trip in trips_by_id.values():
-        if not trip.get("driver_summary") and trip.get("driver_id") != user["id"]:
+        ds = trip.get("driver_summary") or {}
+        if trip.get("driver_id") != user["id"] and (
+            not ds or (ds.get("email") is None and ds.get("phone") is None)
+        ):
             missing_user_ids.append(trip["driver_id"])
     for req_list in reqs_by_trip.values():
         for r in req_list:
-            if not r.get("passenger_summary"):
+            ps = r.get("passenger_summary") or {}
+            if not ps or (ps.get("email") is None and ps.get("phone") is None):
                 missing_user_ids.append(r["passenger_id"])
-    users_by_id = await store.get_docs_batch("users", missing_user_ids)
+    users_by_id = await store.get_docs_batch("users", list(set(missing_user_ids)))
     users_by_id[user["id"]] = user
 
     # Check which completed passenger trips already have feedback from this user
@@ -585,7 +629,8 @@ async def list_my_trips(store: StoreProtocol, user: dict[str, Any]) -> TripsList
 
     for trip in driver_trips:
         seen_trip_ids.add(trip["id"])
-        driver = trip.get("driver_summary") or users_by_id.get(trip["driver_id"], user)
+        live_driver = users_by_id.get(trip["driver_id"], user)
+        driver = {**(trip.get("driver_summary") or {}), **live_driver}
         items.append(
             _trip_to_timeline_item(
                 trip,
@@ -603,8 +648,9 @@ async def list_my_trips(store: StoreProtocol, user: dict[str, Any]) -> TripsList
         trip = trips_by_id.get(trip_id)
         if trip is None:
             continue
-        driver = trip.get("driver_summary") or users_by_id.get(trip["driver_id"])
-        if driver is None:
+        live_driver = users_by_id.get(trip["driver_id"]) or {}
+        driver = {**(trip.get("driver_summary") or {}), **live_driver}
+        if not driver.get("id"):
             continue
         items.append(
             _trip_to_timeline_item(
@@ -619,10 +665,26 @@ async def list_my_trips(store: StoreProtocol, user: dict[str, Any]) -> TripsList
         )
 
     return TripsListResponse(
-        upcoming=[i for i in items if i.status == "upcoming"],
-        active=[i for i in items if i.status == "active"],
-        completed=[i for i in items if i.status == "completed"],
-        cancelled=[i for i in items if i.status == "cancelled"],
+        upcoming=[
+            i
+            for i in items
+            if i.status == "upcoming" and i.request_status not in ("declined", "cancelled")
+        ],
+        active=[
+            i
+            for i in items
+            if i.status == "active" and i.request_status not in ("declined", "cancelled")
+        ],
+        completed=[
+            i
+            for i in items
+            if i.status == "completed" and i.request_status not in ("declined", "cancelled")
+        ],
+        cancelled=[
+            i
+            for i in items
+            if i.status == "cancelled" or i.request_status in ("declined", "cancelled")
+        ],
     )
 
 
@@ -644,10 +706,11 @@ async def list_incoming_requests(
         trip_reqs = await store.query_eq("ride_requests", "trip_id", trip["id"])
         reqs_by_trip[trip["id"]] = trip_reqs
         for req in trip_reqs:
-            if not req.get("passenger_summary"):
+            ps = req.get("passenger_summary") or {}
+            if not ps or (ps.get("email") is None and ps.get("phone") is None):
                 missing_passenger_ids.append(req["passenger_id"])
 
-    users_by_id = await store.get_docs_batch("users", missing_passenger_ids)
+    users_by_id = await store.get_docs_batch("users", list(set(missing_passenger_ids)))
     offered_rides: list[TripTimelineItem] = []
     requests: list[IncomingRideRequestItem] = []
 
@@ -665,8 +728,9 @@ async def list_incoming_requests(
         for req in trip_reqs:
             if req.get("status") not in ("requested", "confirmed", "declined"):
                 continue
-            passenger = req.get("passenger_summary") or users_by_id.get(req["passenger_id"])
-            if passenger is None:
+            live_passenger = users_by_id.get(req["passenger_id"], {})
+            passenger = {**(req.get("passenger_summary") or {}), **live_passenger}
+            if not passenger.get("full_name"):
                 continue
             requests.append(
                 IncomingRideRequestItem(
@@ -675,13 +739,16 @@ async def list_incoming_requests(
                     requester_name=passenger["full_name"],
                     requester_initials=passenger["initials"],
                     requester_tone=passenger.get("avatar_tone", "green"),
+                    requester_profile_picture=passenger.get("profile_picture"),
+                    requester_email=passenger.get("email"),
+                    requester_phone=passenger.get("phone"),
                     campus_name=passenger.get("campus_name", "RBU Campus"),
                     shared_trips_count=int(passenger.get("shared_trips_count", 0)),
                     pickup_name=req["pickup_name"],
                     detour_km=float(req.get("detour_km", 1.0)),
                     route_overlap_pct=int(req.get("route_overlap_pct", 90)),
                     match_score=int(req.get("match_score", 90)),
-                    seats_requested=1,
+                    seats_requested=int(req.get("seats_requested", 1)),
                     status=req["status"],
                     estimated_saving_inr=Decimal(str(req.get("estimated_saving_inr", "42.00"))),
                     created_at=parse_dt(req["created_at"]),

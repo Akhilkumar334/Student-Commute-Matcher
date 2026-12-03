@@ -65,6 +65,7 @@ async function apiFetchWithMeta<T>(
   }
 
   const response = await fetch(`${API_BASE}${path}`, {
+    cache: init.cache ?? "no-store",
     ...init,
     headers,
   });
@@ -309,11 +310,11 @@ export const api = {
       body: JSON.stringify({ action, reason }),
     }),
 
-  getHomeDashboard: (force = false) =>
+  getHomeDashboard: (force = true) =>
     swrFetch<HomeDashboardOut>(
       "dashboard:home",
       (etag) => apiFetchWithMeta<HomeDashboardOut>("/dashboard/home", {}, etag),
-      { freshMs: 30_000, staleMs: 90_000, tags: ["home"], force }
+      { freshMs: 0, staleMs: 0, tags: ["home"], force }
     ),
 
   searchMatches: (
@@ -328,7 +329,7 @@ export const api = {
       maxDetourKm?: number;
       acOnly?: boolean;
     },
-    force = false
+    force = true
   ) => {
     const query = new URLSearchParams({
       origin: params.origin,
@@ -345,7 +346,7 @@ export const api = {
     return swrFetch<MatchCardOut[]>(
       `matches:${qs}`,
       (etag) => apiFetchWithMeta<MatchCardOut[]>(`/matches/search?${qs}`, {}, etag),
-      { freshMs: 20_000, staleMs: 70_000, tags: ["matches"], force }
+      { freshMs: 0, staleMs: 0, tags: ["matches"], force }
     );
   },
 
@@ -358,11 +359,11 @@ export const api = {
     return created;
   },
 
-  getMyTrips: (force = false) =>
+  getMyTrips: (force = true) =>
     swrFetch<TripsListResponse>(
       "trips:my",
       (etag) => apiFetchWithMeta<TripsListResponse>("/trips/my", {}, etag),
-      { freshMs: 30_000, staleMs: 150_000, tags: ["trips"], force }
+      { freshMs: 0, staleMs: 0, tags: ["trips"], force }
     ),
 
   startTrip: async (tripId: string) => {
@@ -460,11 +461,11 @@ export const api = {
     return res;
   },
 
-  getIncomingRequests: (force = false) =>
+  getIncomingRequests: (force = true) =>
     swrFetch<IncomingRequestsResponse>(
       "requests:incoming",
       (etag) => apiFetchWithMeta<IncomingRequestsResponse>("/ride-requests/incoming", {}, etag),
-      { freshMs: 20_000, staleMs: 70_000, tags: ["requests"], force }
+      { freshMs: 0, staleMs: 0, tags: ["requests"], force }
     ),
 
   acceptRideRequest: async (requestId: string) => {
@@ -499,11 +500,11 @@ export const api = {
     return res;
   },
 
-  getRebalanceEvents: (force = false) =>
+  getRebalanceEvents: (force = true) =>
     swrFetch<RebalanceEventOut[]>(
       "rebalance:events",
       (etag) => apiFetchWithMeta<RebalanceEventOut[]>("/rebalance/events", {}, etag),
-      { freshMs: 30_000, staleMs: 90_000, tags: ["notifications"], force }
+      { freshMs: 0, staleMs: 0, tags: ["notifications"], force }
     ),
 
   acceptRebalanceEvent: async (eventId: string, selectedTripId: string) => {
@@ -515,11 +516,11 @@ export const api = {
     return res;
   },
 
-  getNotifications: (force = false) =>
+  getNotifications: (force = true) =>
     swrFetch<NotificationOut[]>(
       "rebalance:notifications",
       (etag) => apiFetchWithMeta<NotificationOut[]>("/rebalance/notifications", {}, etag),
-      { freshMs: 30_000, staleMs: 90_000, tags: ["notifications"], force }
+      { freshMs: 0, staleMs: 0, tags: ["notifications"], force }
     ),
 
   markNotificationsRead: async () => {
