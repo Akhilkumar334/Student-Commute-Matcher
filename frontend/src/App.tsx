@@ -398,6 +398,7 @@ function Header({
   setActive,
   showRebalance,
   user,
+  isAdmin,
   hasUnread,
   pendingCount,
 }: {
@@ -405,16 +406,23 @@ function Header({
   setActive: (id: string) => void;
   showRebalance: () => void;
   user: UserOut;
+  isAdmin: boolean;
   hasUnread: boolean;
   pendingCount: number;
 }) {
   const firstName = user.full_name.split(" ")[0] || user.full_name;
+  const visibleNavItems = isAdmin
+    ? [
+        ...navItems,
+        { id: "admin", label: "Admin", short: "Admin", icon: "shield" as IconName },
+      ]
+    : navItems;
   return (
     <>
       <header className="topbar">
         <Logo onClick={() => setActive("home")} />
         <nav className="desktop-nav" aria-label="Primary navigation">
-          {navItems.map((item) => (
+          {visibleNavItems.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -455,7 +463,7 @@ function Header({
         </div>
       </header>
       <nav className="mobile-nav" aria-label="Mobile navigation">
-        {navItems
+        {visibleNavItems
           .filter((i) => i.id !== "offer")
           .map((item) => (
             <button
@@ -2702,6 +2710,7 @@ export default function App() {
         setActive={navigate}
         showRebalance={() => setRebalanceOpen(true)}
         user={user}
+        isAdmin={isAdmin}
         hasUnread={hasUnread}
         pendingCount={pendingRequestsCount}
       />
