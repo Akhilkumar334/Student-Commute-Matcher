@@ -5,7 +5,17 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 
 from app.api.v1.feedback import list_driver_feedback_items
 from app.core.cache import apply_http_cache
@@ -20,7 +30,10 @@ from app.schemas.user import (
     VehicleOut,
 )
 from app.services.auth_service import apply_effective_role, compute_initials, get_current_user
-from app.services.upload_service import save_verification_upload
+from app.services.upload_service import (
+    read_stored_verification_document,
+    save_verification_upload,
+)
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -84,6 +97,7 @@ async def submit_student_verification(
             subdir="student_ids",
             user_id=current_user["id"],
             prefix="student_id",
+            store=store,
         )
     if not saved_path:
         raise HTTPException(
@@ -127,6 +141,7 @@ async def submit_driver_verification(
             subdir="driver_docs",
             user_id=current_user["id"],
             prefix="license",
+            store=store,
         )
     if not license_path:
         raise HTTPException(
@@ -140,6 +155,7 @@ async def submit_driver_verification(
             subdir="driver_docs",
             user_id=current_user["id"],
             prefix="rc",
+            store=store,
         )
 
     reg_norm = registration_number.strip().upper()
@@ -179,6 +195,23 @@ async def submit_driver_verification(
         },
     )
     return apply_effective_role(updated)
+
+
+@router.get("/documents/{doc_id}")
+async def get_verification_document(
+    doc_id: str,
+    store: StoreProtocol = Depends(get_store),
+) -> Response:
+    """Serve a verification document persisted in Firestore/store."""
+    raw, content_type, filename = await read_stored_verification_document(store, doc_id)
+    return Response(
+        content=raw,
+        media_type=content_type,
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "Content-Disposition": f'inline; filename="{filename}"',
+        },
+    )
 
 
 @router.get("/{user_id}/driver-profile", response_model=DriverProfileOut)

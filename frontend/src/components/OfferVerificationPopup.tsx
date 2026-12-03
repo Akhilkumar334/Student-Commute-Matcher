@@ -51,8 +51,15 @@ export default function OfferVerificationPopup({
   const needsStudentStep =
     profession === "student" && user.student_verification_status !== "verified";
 
-  const initialStep = needsStudentStep ? 1 : 1;
-  const [step, setStep] = useState<1 | 2 | 3>(initialStep);
+  const hasSubmittedAllDocs =
+    user.driver_verification_status === "pending" &&
+    (profession !== "student" ||
+      user.student_verification_status === "pending" ||
+      user.student_verification_status === "verified");
+
+  const [showPendingSummary, setShowPendingSummary] = useState(hasSubmittedAllDocs);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Student verification form
   const [studentIdNumber, setStudentIdNumber] = useState(
@@ -140,10 +147,12 @@ export default function OfferVerificationPopup({
     }
     setSubmitting(true);
     try {
-      if (backendConnected && studentFile) {
+      if (backendConnected) {
         const fd = new FormData();
         fd.append("student_id_number", studentIdNumber.trim());
-        fd.append("id_card_image", studentFile);
+        if (studentFile) {
+          fd.append("id_card_image", studentFile);
+        }
         const updated = await api.submitStudentVerification(fd);
         onUserUpdated(updated);
       } else {
@@ -151,12 +160,18 @@ export default function OfferVerificationPopup({
           ...user,
           profession: "student",
           student_id_number: studentIdNumber.trim(),
-          student_id_image_path: studentPreview || "/uploads/student_ids/preview.png",
+          student_id_image_path:
+            studentPreview || user.student_id_image_path || "/uploads/student_ids/preview.png",
           student_verification_status: "pending",
         });
       }
-      onNotify("Student ID uploaded — now complete Driver Verification");
-      setStep(3);
+      if (user.driver_verification_status !== "verified") {
+        onNotify("Student ID submitted for admin review — now complete Driver Verification");
+        setStep(3);
+      } else {
+        onNotify("Student ID submitted for admin review. Once approved, you can offer rides.");
+        setShowPendingSummary(true);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Student ID upload failed");
     } finally {
@@ -176,7 +191,7 @@ export default function OfferVerificationPopup({
     }
     setSubmitting(true);
     try {
-      if (backendConnected && licenseFile) {
+      if (backendConnected) {
         const fd = new FormData();
         fd.append("driving_license_number", licenseNumber.trim());
         fd.append("vehicle_type", vehicleType);
@@ -184,8 +199,9 @@ export default function OfferVerificationPopup({
         fd.append("registration_number", registrationNumber.trim());
         fd.append("total_passenger_capacity", String(capacity));
         fd.append("has_ac", String(hasAc));
-        fd.append("profession", profession);
-        fd.append("license_image", licenseFile);
+        if (licenseFile) {
+          fd.append("license_image", licenseFile);
+        }
         if (rcFile) fd.append("rc_image", rcFile);
         const updated = await api.submitDriverVerification(fd);
         onUserUpdated(updated);
@@ -194,12 +210,13 @@ export default function OfferVerificationPopup({
           ...user,
           profession,
           driving_license_number: licenseNumber.trim().toUpperCase(),
-          driver_license_image_path: "/uploads/driver_docs/license.png",
+          driver_license_image_path:
+            user.driver_license_image_path || "/uploads/driver_docs/license.png",
           driver_verification_status: "pending",
         });
       }
-      onNotify("Verification documents submitted for admin approval");
-      onClose();
+      onNotify("Verification documents submitted for admin review");
+      setShowPendingSummary(true);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Driver verification upload failed");
     } finally {
@@ -224,7 +241,92 @@ export default function OfferVerificationPopup({
           college ID card first.
         </p>
 
-        {/* Step Indicator */}
+        {showPendingSummary ? (
+          <div className="verify-popup-body">
+            <div
+              className="pv-alert-banner"
+              style={{ background: "#f9eedb", color: "#9b6a22", marginBottom: "16px" }}
+            >
+              <strong>Verification pending admin review</strong>
+              <p>
+                Your documents have been submitted. Please allow an administrator time to
+                review your ID. Once approved, you will automatically gain access to offer
+                rides.
+              </p>
+            </div>
+
+            <div className="pv-form-grid" style={{ marginBottom: "18px" }}>
+              {profession === "student" && (
+                <div>
+                  <span style={{ fontSize: "12px", fontWeight: 600, opacity: 0.7 }}>
+                    STUDENT ID STATUS
+                  </span>
+                  <div style={{ marginTop: "6px" }}>
+                    <span className={`verify-pill ${user.student_verification_status}`}>
+                      {user.student_verification_status}
+                    </span>
+                  </div>
+                </div>
+              )}
+              <div>
+                <span style={{ fontSize: "12px", fontWeight: 600, opacity: 0.7 }}>
+                  DRIVER &amp; VEHICLE STATUS
+                </span>
+                <div style={{ marginTop: "6px" }}>
+                  <span className={`verify-pill ${user.driver_verification_status}`}>
+                    {user.driver_verification_status}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="fb-actions">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setShowPendingSummary(false);
+                  setStep(needsStudentStep ? 2 : 3);
+                }}
+              >
+                Update Documents
+              </Button>
+              <Button
+                disabled={refreshingStatus}
+                onClick={async () => {
+                  if (!backendConnected) {
+                    onClose();
+                    return;
+                  }
+                  setRefreshingStatus(true);
+                  try {
+                    const fresh = await api.getMe(true);
+                    onUserUpdated(fresh);
+                    const nowVerified =
+                      fresh.driver_verification_status === "verified" &&
+                      (fresh.profession !== "student" ||
+                        fresh.student_verification_status === "verified");
+                    if (nowVerified) {
+                      onNotify("Your verification is approved! You can now offer rides.");
+                      onClose();
+                    } else {
+                      onNotify("Still pending admin review — please check back shortly.");
+                    }
+                  } catch (err) {
+                    onNotify(
+                      err instanceof Error ? err.message : "Could not refresh status"
+                    );
+                  } finally {
+                    setRefreshingStatus(false);
+                  }
+                }}
+              >
+                {refreshingStatus ? "Checking..." : "Refresh Status"}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Step Indicator */}
         <div className="verify-popup-steps">
           <span className={step === 1 ? "active" : "done"}>1. Profession</span>
           {profession === "student" && (
@@ -414,6 +516,8 @@ export default function OfferVerificationPopup({
               </Button>
             </div>
           </form>
+        )}
+          </>
         )}
       </section>
     </div>

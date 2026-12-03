@@ -89,6 +89,7 @@ export default function AdminDashboard({
     onConfirm: () => Promise<void>;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const PAGE_SIZE = 6;
 
@@ -158,12 +159,25 @@ export default function AdminDashboard({
   const handleVerifyStudent = async (userId: string, decision: "verified" | "rejected") => {
     const reason = rejectReasons[`stu-${userId}`];
     const exec = async () => {
-      if (backendConnected) {
-        const updated = await api.adminVerifyStudent(userId, decision, reason);
-        setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
-        if (updated.id === currentUser.id) onUserUpdated(updated);
+      setBusyKey(`stu-${userId}`);
+      try {
+        if (backendConnected) {
+          const updated = await api.adminVerifyStudent(userId, decision, reason);
+          setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
+          if (updated.id === currentUser.id) onUserUpdated(updated);
+        } else if (userId === currentUser.id) {
+          onUserUpdated({
+            ...currentUser,
+            student_verification_status: decision,
+            student_rejection_reason: decision === "rejected" ? reason || "Rejected by admin" : null,
+          });
+        }
+        onNotify(`Student verification marked ${decision}`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Could not update student verification");
+      } finally {
+        setBusyKey(null);
       }
-      onNotify(`Student verification marked ${decision}`);
     };
     if (decision === "rejected") {
       setConfirmState({
@@ -183,12 +197,25 @@ export default function AdminDashboard({
   const handleVerifyDriver = async (userId: string, decision: "verified" | "rejected") => {
     const reason = rejectReasons[`drv-${userId}`];
     const exec = async () => {
-      if (backendConnected) {
-        const updated = await api.adminVerifyDriver(userId, decision, reason);
-        setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
-        if (updated.id === currentUser.id) onUserUpdated(updated);
+      setBusyKey(`drv-${userId}`);
+      try {
+        if (backendConnected) {
+          const updated = await api.adminVerifyDriver(userId, decision, reason);
+          setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
+          if (updated.id === currentUser.id) onUserUpdated(updated);
+        } else if (userId === currentUser.id) {
+          onUserUpdated({
+            ...currentUser,
+            driver_verification_status: decision,
+            driver_rejection_reason: decision === "rejected" ? reason || "Rejected by admin" : null,
+          });
+        }
+        onNotify(`Driver verification marked ${decision}`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Could not update driver verification");
+      } finally {
+        setBusyKey(null);
       }
-      onNotify(`Driver verification marked ${decision}`);
     };
     if (decision === "rejected") {
       setConfirmState({
@@ -212,16 +239,23 @@ export default function AdminDashboard({
   ) => {
     const reason = rejectReasons[`mod-${userId}`];
     const exec = async () => {
-      if (backendConnected) {
-        const updated = await api.adminModerateDriver(userId, action, reason);
-        setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
-        if (updated.id === currentUser.id) onUserUpdated(updated);
-        if (section === "feedback") {
-          const list = await api.adminListAllFeedback(onlyNegative);
-          setAllFeedbacks(list);
+      setBusyKey(`mod-${userId}`);
+      try {
+        if (backendConnected) {
+          const updated = await api.adminModerateDriver(userId, action, reason);
+          setUsers((prev) => prev.map((u) => (u.id === userId ? updated : u)));
+          if (updated.id === currentUser.id) onUserUpdated(updated);
+          if (section === "feedback") {
+            const list = await api.adminListAllFeedback(onlyNegative);
+            setAllFeedbacks(list);
+          }
         }
+        onNotify(`${fullName} has been ${action === "reinstate" ? "reinstated" : `${action}ed`}`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Could not update moderation status");
+      } finally {
+        setBusyKey(null);
       }
-      onNotify(`${fullName} has been ${action === "reinstate" ? "reinstated" : `${action}ed`}`);
     };
 
     if (action === "reinstate") {
