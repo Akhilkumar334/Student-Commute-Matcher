@@ -1,8 +1,8 @@
 # CommuteX — Student Commute Matcher
 
-**CommuteX** is a smart campus carpooling and ride-matching web application designed for university students. It helps verified students match daily commute routes, share spare vehicle seats, handle last-minute trip cancellations through dynamic trip rebalancing, and track personal and campus-wide savings on travel cost, fuel, and CO₂ emissions.
+**CommuteX** is a smart campus carpooling and ride-matching web application designed for university students. It helps verified students match daily commute routes, share spare vehicle seats, manage incoming ride requests, handle last-minute trip cancellations through dynamic trip rebalancing, and track personal and campus-wide savings on travel cost, fuel, and CO₂ emissions.
 
-> **Current Status:** Interactive frontend prototype (`frontend/`) featuring the campus corridor preview (modeled around the **Palampur → RBU Campus** route). External OAuth, SMS verification, and live backend matching/persistence are staged for production integration.
+> **Full-Stack Architecture:** React 19 + TypeScript + Vite frontend (`frontend/`), **Firebase Authentication** (Google + Phone OTP), **Vercel** deployment config, **FastAPI** backend (`backend/`), and **PostgreSQL 16** persistence (with local `AUTH_DEV_MODE` preview support). See [REVIEW.md](REVIEW.md) for the frontend audit and architecture notes.
 
 ---
 
@@ -21,99 +21,107 @@ Daily student commuting around university campuses suffers from several recurrin
 
 CommuteX replaces scattered group-chat coordination with a structured, verified student commute network:
 
-1. **Campus-Verified Access (`AuthScreen`)**
-   - Clean sign-in flow supporting **Google** and **Phone Number (`+91`)** preview authentication, designed around a verified student-only network.
+1. **Campus-Verified Access (`AuthScreen` + Firebase Auth)**
+   - Sign-in flow supporting **Google** and **Phone Number (`+91` SMS OTP)** via Firebase Authentication (with `AUTH_DEV_MODE` local preview fallback), verified server-side via `firebase-admin` and synced to PostgreSQL.
    - Features an animated **Live Campus Corridor** transit visualization demonstrating route overlap and reduced gate vehicle count.
 
 2. **Smart Route & Compatibility Matching (`Home` & `Find a Ride`)**
-   - Ranks available student rides using an overall **Match Score** computed around:
+   - Ranks available student rides using a weighted **Match Score** computed from:
      - **Route overlap (%)** along the corridor
      - **Departure time compatibility (%)**
      - **Maximum detour distance** (e.g., `0.8 km – 1.6 km`)
      - **Available seat capacity**
-   - Displays visual route overlays, per-ride cost savings (₹), and clear match explanations so students know *why* a ride was recommended.
+   - Displays visual route overlays, per-ride cost savings (₹), and clear match explanations.
 
-3. **4-Step Ride Offering Flow (`Offer a Ride` Drawer)**
-   - Drivers can publish a commute in four guided steps:
-     1. **Route:** Pickup point, campus destination, date, and departure time.
-     2. **Vehicle:** Choose Car (up to 4 seats) or Bike (1 passenger) and set available seats.
-     3. **Preferences:** Configure maximum detour (`0–5 km`), pickup wait flexibility (`0–30 min`), and air-conditioning availability.
-     4. **Review:** Preview route summary, potential passenger savings, and estimated CO₂ avoided before publishing.
+3. **4-Step Ride Offering & Provider Request Management (`Offer a Ride` & `Ride Requests`)**
+   - Drivers publish commutes in four guided steps (**Route → Vehicle → Preferences → Review**) and review incoming student requests with atomic seat reservation (`SELECT ... FOR UPDATE`).
 
 4. **Dynamic Trip Rebalancing (`Rebalance Modal`)**
-   - Accessible from the notification bell when a trip disruption occurs (e.g., driver cancellation).
-   - Walks through a 4-stage recovery flow (**Cancelled trip → Recalculate → Find capacity → Reassign**), presenting alternate matched drivers along the same corridor and transferring payment/preferences automatically.
+   - When a driver cancels an upcoming trip, CommuteX scores alternate corridor trips, creates a `RebalanceEvent` + `Notification`, and lets affected passengers accept one-click reassignment (`Cancelled trip → Recalculate → Find capacity → Reassign`).
 
 5. **Commute Timeline & Sustainability Impact (`My Trips` & `Impact`)**
-   - **My Trips:** Organizes *Upcoming*, *Active*, and *Completed* rides with driver/passenger info, match scores, and trip-level savings.
-   - **Impact Dashboard:** Visualizes total money saved (₹), weekly savings trends, CO₂ avoided (kg), shared seats, unnecessary vehicle kilometers avoided, and overall campus community stats.
-
----
-
-## How CommuteX Works
-
-1. **Plan:** Register your daily pickup, campus destination, and departure window.
-2. **Match:** Compare overlapping routes, time compatibility, detour bounds, and open seats.
-3. **Share:** Ride with verified students from your campus network.
-4. **Save:** Track reduced travel costs, fewer vehicles at campus gates, and lower CO₂ emissions.
+   - **My Trips:** Organizes *Upcoming*, *Active*, and *Completed* rides with driver/passenger info, match scores, and trip actions.
+   - **Impact Dashboard:** Aggregates total money saved (₹), 8-week savings trends, CO₂ avoided (kg), shared seats, vehicle kilometers avoided, and campus community stats.
 
 ---
 
 ## Tech Stack
 
-- **Framework:** React 19 + TypeScript
-- **Build Tool:** Vite (`vite`)
-- **Styling:** Tailwind CSS v4 (`@tailwindcss/vite`) + custom design-system CSS (`frontend/src/index.css`)
-- **Formatting:** `oxfmt`
+- **Frontend:** React 19, TypeScript 5.7, Vite 8, Tailwind CSS v4, Firebase Web SDK (`firebase/auth`)
+- **Backend:** FastAPI, Pydantic v2, SQLAlchemy 2.0 (async), `asyncpg`, Alembic, `firebase-admin`
+- **Database:** PostgreSQL 16 (Docker Compose locally; SSL-ready for Neon/Supabase in production)
+- **Hosting:** Vercel (`vercel.json` / `frontend/vercel.json`) + ASGI container (`backend/Dockerfile`)
 
 ---
 
 ## Project Structure
 
 ```text
-Student Commute Matcher/
+Student-Commute-Matcher/
 ├── README.md
+├── REVIEW.md
+├── docker-compose.yml              # PostgreSQL 16 service
+├── vercel.json                     # Vercel SPA config
+├── .env.example                    # Backend environment template
+├── backend/
+│   ├── pyproject.toml
+│   ├── Dockerfile
+│   ├── alembic.ini & alembic/      # PostgreSQL migrations
+│   ├── api/index.py                # Optional Vercel Python ASGI entrypoint
+│   ├── app/
+│   │   ├── main.py                 # FastAPI app & CORS
+│   │   ├── core/                   # Config, async DB session, Firebase Admin
+│   │   ├── models/                 # SQLAlchemy 2.0 ORM models
+│   │   ├── schemas/                # Pydantic v2 schemas
+│   │   ├── services/               # Auth, matching, trip, rebalance, impact logic
+│   │   ├── api/v1/                 # Versioned REST endpoints
+│   │   └── seeds/seed_demo.py      # Idempotent Palampur -> RBU demo seed
+│   └── tests/                      # Pytest async integration tests
 └── frontend/
-    ├── index.html
-    ├── package.json
-    ├── tsconfig.json
-    ├── vite.config.ts
-    ├── public/
-    │   └── favicon.png
+    ├── .env.example
+    ├── vercel.json
+    ├── vite.config.ts              # Includes /api proxy to FastAPI :8000
     └── src/
-        ├── App.tsx                 # Main app shell, Home, FindRide, Trips, Impact, OfferDrawer & RebalanceModal
-        ├── main.tsx                # React entry point
-        ├── index.css               # Design tokens, layout & component styles
+        ├── App.tsx                 # Main app shell & wired screens
+        ├── api/client.ts           # Typed FastAPI HTTP client
+        ├── lib/firebase.ts         # Firebase Google & Phone OTP auth
+        ├── types/                  # API & UI TypeScript models
         └── components/
-            └── AuthScreen.tsx      # Sign-in screen & animated campus corridor transit scene
+            ├── AuthScreen.tsx      # Sign-in screen & transit scene
+            ├── ProviderRequests.tsx# Ride provider request dashboard & management
+            └── ui.tsx              # Shared UI primitives
 ```
 
 ---
 
 ## Getting Started (Run Locally)
 
-### Prerequisites
-- **Node.js** (v18+ recommended; tested with v22)
-- **npm** (or **pnpm**)
-
-### Installation & Running
-
+### 1. Environment Variables
 ```bash
-# 1. Navigate to the frontend directory
-cd frontend
+cp .env.example .env
+cp frontend/.env.example frontend/.env
+```
+By default, `AUTH_DEV_MODE=true` and `VITE_AUTH_DEV_MODE=true` allow local sign-in testing before adding Firebase credentials.
 
-# 2. Install dependencies
-npm install
-
-# 3. Start the Vite development server
-npm run dev
+### 2. PostgreSQL 16 (Docker)
+```bash
+docker-compose up -d db
 ```
 
-By default, Vite serves the app on `http://localhost:8443/` (configured in `frontend/vite.config.ts`).
+### 3. FastAPI Backend (`backend/`)
+```bash
+cd backend
+uv sync --python 3.12
+uv run alembic upgrade head
+uv run python -m app.seeds.seed_demo
+uv run uvicorn app.main:app --reload --port 8000
+```
+API docs are available at `http://127.0.0.1:8000/docs`.
 
-### Available Scripts (inside `frontend/`)
-
-- `npm run dev` — Start the development server
-- `npm run build` — Build for production
-- `npm run preview` — Preview the production build locally
-- `npm run format` — Format source files with `oxfmt`
+### 4. Frontend (`frontend/`)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+By default, Vite serves the app on `http://localhost:8443/` and proxies `/api` requests to `http://127.0.0.1:8000`.

@@ -1,15 +1,28 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "./api/client";
 import AuthScreen from "./components/AuthScreen";
 import {
   ProviderDashboardSection,
   RideRequestsPage,
 } from "./components/ProviderRequests";
 import { Button, Icon, MatchRing, type IconName } from "./components/ui";
+import { getStoredToken, logoutSession } from "./lib/firebase";
+import type {
+  CommunityImpactOut,
+  HomeDashboardOut,
+  ImpactSummaryOut,
+  IncomingRequestsResponse,
+  MatchCardOut,
+  RebalanceEventOut,
+  TripsListResponse,
+  TripTimelineItem,
+  UserOut,
+} from "./types/api";
 import {
-  getFilledSeats,
   INITIAL_OFFERED_RIDES,
   INITIAL_RIDE_REQUESTS,
   type OfferedRide,
+  type RequestStatus,
   type RideRequest,
 } from "./types/commute";
 
@@ -44,44 +57,38 @@ const navItems = [
   { id: "impact", label: "Impact", icon: "leaf" as IconName },
 ];
 
-function RouteVisual({ compact = false }: { compact?: boolean }) {
+function RouteVisual({
+  compact = false,
+  origin = "Palampur",
+  destination = "RBU Campus",
+  overlapPct = 96,
+  seats = 2,
+}: {
+  compact?: boolean;
+  origin?: string;
+  destination?: string;
+  overlapPct?: number;
+  seats?: number;
+}) {
   return (
     <div
       className={`route-visual ${compact ? "compact" : ""}`}
-      aria-label="Route map from Palampur to RBU"
+      aria-label={`Route map from ${origin} to ${destination}`}
     >
       <svg viewBox="0 0 700 330" preserveAspectRatio="none" aria-hidden="true">
-        <path
-          className="road"
-          d="M-20 250C95 235 105 102 220 126s142 135 252 75S563 59 728 92"
-        />
-        <path
-          className="road thin"
-          d="M76 355c40-103 114-94 175-155S350 60 413-30"
-        />
-        <path
-          className="road thin"
-          d="M252 350c12-82 75-96 155-106s171 39 318-15"
-        />
-        <path
-          className="route-shadow"
-          d="M56 252C119 231 133 126 220 137s141 116 238 70S550 93 644 92"
-        />
-        <path
-          className="route-line"
-          d="M56 252C119 231 133 126 220 137s141 116 238 70S550 93 644 92"
-        />
-        <path
-          className="overlap-line"
-          d="M220 137c74 13 141 116 238 70"
-        />
+        <path className="road" d="M-20 250C95 235 105 102 220 126s142 135 252 75S563 59 728 92" />
+        <path className="road thin" d="M76 355c40-103 114-94 175-155S350 60 413-30" />
+        <path className="road thin" d="M252 350c12-82 75-96 155-106s171 39 318-15" />
+        <path className="route-shadow" d="M56 252C119 231 133 126 220 137s141 116 238 70S550 93 644 92" />
+        <path className="route-line" d="M56 252C119 231 133 126 220 137s141 116 238 70S550 93 644 92" />
+        <path className="overlap-line" d="M220 137c74 13 141 116 238 70" />
       </svg>
       <div className="map-label origin">
         <span className="marker home-marker">
           <Icon name="home" size={14} />
         </span>
         <span>
-          <b>Palampur</b>
+          <b>{origin}</b>
           <small>Your pickup</small>
         </span>
       </div>
@@ -90,25 +97,21 @@ function RouteVisual({ compact = false }: { compact?: boolean }) {
           <Icon name="pin" size={14} />
         </span>
         <span>
-          <b>RBU Campus</b>
+          <b>{destination}</b>
           <small>08:42 arrival</small>
         </span>
       </div>
       <div className="car-marker">
         <Icon name="car" size={16} />
-        <span>2 seats</span>
+        <span>{seats} {seats === 1 ? "seat" : "seats"}</span>
       </div>
       {!compact && (
         <>
           <span className="student-dot one"></span>
           <span className="student-dot two"></span>
           <div className="map-key">
-            <span>
-              <i></i>Your route
-            </span>
-            <span>
-              <i></i>96% overlap
-            </span>
+            <span><i></i>Your route</span>
+            <span><i></i>{overlapPct}% overlap</span>
           </div>
         </>
       )}
@@ -116,17 +119,91 @@ function RouteVisual({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function formatTime24To12(timeStr: string): string {
+  const [hStr, mStr] = timeStr.split(":");
+  const h = Number(hStr ?? 8);
+  const m = Number(mStr ?? 0);
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${ampm}`;
+}
+
+function formatInr(val: string | number): string {
+  const num = Number(val);
+  if (Number.isNaN(num)) return String(val);
+  return Math.round(num).toLocaleString("en-IN");
+}
+
+function mapIncomingToUi(
+  data: IncomingRequestsResponse,
+  pausedIds: Set<string>
+): { rides: OfferedRide[]; requests: RideRequest[] } {
+  const rides: OfferedRide[] = data.offered_rides.map((t) => {
+    const dt = new Date(t.departure_at);
+    return {
+      id: t.id,
+      origin: t.origin_name,
+      originDetail: t.origin_landmark || "Pickup Stop",
+      destination: t.destination_name,
+      destinationDetail: t.destination_gate || "Main Gate",
+      dateLabel: dt.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }),
+      departureTime: dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }),
+      vehicleType: t.vehicle_type === "bike" ? "Bike" : "Car",
+      totalSeats: t.total_seats,
+      maxDetourKm: 2,
+      pickupFlexibilityMin: 15,
+      airConditioned: t.has_ac,
+      paused: pausedIds.has(t.id),
+    };
+  });
+
+  const statusMap: Record<string, RequestStatus> = {
+    requested: "pending",
+    confirmed: "accepted",
+    declined: "rejected",
+  };
+
+  const requests: RideRequest[] = data.requests.map((r) => ({
+    id: r.id,
+    rideId: r.trip_id,
+    requesterName: r.requester_name,
+    requesterInitials: r.requester_initials,
+    requesterTone: r.requester_tone,
+    department: `${r.campus_name.replace(" Campus", "")} Student`,
+    sharedTripsCount: r.shared_trips_count,
+    pickupPoint: r.pickup_name,
+    detourKm: r.detour_km,
+    overlapPercent: r.route_overlap_pct,
+    matchScore: r.match_score,
+    seatsRequested: r.seats_requested,
+    requestedAt: new Date(r.created_at).toLocaleTimeString("en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+    note: `Pickup near ${r.pickup_name}`,
+    status: statusMap[r.status] ?? "pending",
+    estimatedShareSaving: Math.round(Number(r.estimated_saving_inr) || 42),
+  }));
+
+  return { rides, requests };
+}
+
 function Header({
   active,
   setActive,
   showRebalance,
+  user,
+  hasUnread,
   pendingCount,
 }: {
   active: string;
   setActive: (id: string) => void;
   showRebalance: () => void;
+  user: UserOut;
+  hasUnread: boolean;
   pendingCount: number;
 }) {
+  const firstName = user.full_name.split(" ")[0] || user.full_name;
   return (
     <>
       <header className="topbar">
@@ -154,7 +231,7 @@ function Header({
             aria-label="Notifications"
           >
             <Icon name="bell" />
-            <span></span>
+            {hasUnread && <span />}
           </button>
           <button
             type="button"
@@ -162,10 +239,10 @@ function Header({
             aria-label="Profile"
             onClick={() => setActive("profile")}
           >
-            <span>AS</span>
+            <span>{user.initials}</span>
             <div>
-              <b>Aditya</b>
-              <small>RBU Student</small>
+              <b>{firstName}</b>
+              <small>{user.campus_name.replace(" Campus", "")} Student</small>
             </div>
             <Icon name="chevron" size={15} />
           </button>
@@ -203,33 +280,27 @@ function Header({
   );
 }
 
-function ImpactStrip() {
+function ImpactStrip({ dashboard }: { dashboard: HomeDashboardOut | null }) {
+  const saved = dashboard ? formatInr(dashboard.quick_impact.saved_today_inr) : "42";
+  const co2 = dashboard ? dashboard.quick_impact.co2_avoided_kg : 2.4;
+  const seats = dashboard ? dashboard.quick_impact.shared_seats : 1;
+  const topPct = dashboard ? dashboard.quick_impact.top_percentile : 18;
+
   return (
     <section className="impact-strip">
       <div className="impact-intro">
-        <span>
-          <Icon name="leaf" size={18} />
-        </span>
+        <span><Icon name="leaf" size={18} /></span>
         <div>
           <small>QUICK IMPACT</small>
           <strong>Today’s shared commute</strong>
         </div>
       </div>
-      <div className="impact-stat">
-        <strong>₹42</strong>
-        <span>saved today</span>
-      </div>
-      <div className="impact-stat">
-        <strong>2.4 kg</strong>
-        <span>CO₂ avoided</span>
-      </div>
-      <div className="impact-stat">
-        <strong>1</strong>
-        <span>shared seat</span>
-      </div>
+      <div className="impact-stat"><strong>₹{saved}</strong><span>saved today</span></div>
+      <div className="impact-stat"><strong>{co2} kg</strong><span>CO₂ avoided</span></div>
+      <div className="impact-stat"><strong>{seats}</strong><span>shared seat{seats === 1 ? "" : "s"}</span></div>
       <div className="impact-note">
         <Icon name="spark" size={18} />
-        <span>You’re in the top 18% of campus commuters this month</span>
+        <span>You’re in the top {topPct}% of campus commuters this month</span>
       </div>
     </section>
   );
@@ -238,6 +309,8 @@ function ImpactStrip() {
 function Home({
   setActive,
   openOffer,
+  dashboard,
+  user,
   offeredRides,
   rideRequests,
   onAcceptRequest,
@@ -245,87 +318,94 @@ function Home({
 }: {
   setActive: (id: string) => void;
   openOffer: () => void;
+  dashboard: HomeDashboardOut | null;
+  user: UserOut;
   offeredRides: OfferedRide[];
   rideRequests: RideRequest[];
   onAcceptRequest: (id: string) => void;
   onRejectRequest: (id: string) => void;
 }) {
+  const todayLabel = new Date().toLocaleDateString("en-US", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }).toUpperCase();
+
+  const origin = dashboard?.origin_name ?? user.home_area;
+  const landmark = dashboard?.origin_landmark ?? "Near Neugal Café";
+  const destination = dashboard?.destination_name ?? user.campus_name;
+  const gate = dashboard?.destination_gate ?? "Main Gate";
+  const depTime = dashboard ? formatTime24To12(dashboard.departure_time) : "08:00 AM";
+  const topMatch = dashboard?.top_match;
+
   return (
     <main className="page home-page">
       <section className="welcome-row">
         <div>
-          <p className="eyebrow">MONDAY, 18 MARCH</p>
-          <h1>Good morning, Aditya.</h1>
+          <p className="eyebrow">{todayLabel}</p>
+          <h1>Good morning, {dashboard?.greeting_name ?? user.full_name.split(" ")[0]}.</h1>
           <p>Where are you heading today?</p>
         </div>
         <div className="trust-note">
           <Icon name="shield" size={18} />
           <span>
             <b>Verified network</b>
-            <small>RBU students only</small>
+            <small>{user.campus_name.replace(" Campus", "")} students only</small>
           </span>
         </div>
       </section>
 
       <section className="commute-planner">
         <div className="planner-copy">
-          <div className="section-label">
-            <span></span>TODAY’S COMMUTE
-          </div>
+          <div className="section-label"><span></span>TODAY’S COMMUTE</div>
           <div className="route-points">
             <div>
               <span className="point start"></span>
-              <p>
-                <small>FROM</small>
-                <strong>Palampur</strong>
-                <span>Near Neugal Café</span>
-              </p>
+              <p><small>FROM</small><strong>{origin}</strong><span>{landmark}</span></p>
             </div>
             <div className="route-stem"></div>
             <div>
               <span className="point end"></span>
-              <p>
-                <small>TO</small>
-                <strong>RBU Campus</strong>
-                <span>Main Gate</span>
-              </p>
+              <p><small>TO</small><strong>{destination}</strong><span>{gate}</span></p>
             </div>
           </div>
           <div className="departure">
             <Icon name="clock" size={18} />
-            <span>
-              <small>DEPARTURE</small>
-              <strong>08:00 AM</strong>
-            </span>
-            <button type="button" onClick={openOffer}>
-              Change
-            </button>
+            <span><small>DEPARTURE</small><strong>{depTime}</strong></span>
+            <button type="button" onClick={() => setActive("find")}>Change</button>
           </div>
           <div className="planner-actions">
-            <Button onClick={() => setActive("find")} icon="arrow">
-              Find My Ride
-            </Button>
-            <Button variant="secondary" onClick={openOffer}>
-              Offer a Ride
-            </Button>
+            <Button onClick={() => setActive("find")} icon="arrow">Find My Ride</Button>
+            <Button variant="secondary" onClick={openOffer}>Offer a Ride</Button>
           </div>
         </div>
         <div className="planner-map">
-          <RouteVisual />
-          <div className="match-float">
-            <MatchRing value={94} small />
-            <div>
-              <strong>Excellent match available</strong>
-              <span>
-                <b>2 seats</b> · ₹42 estimated saving
-              </span>
+          <RouteVisual
+            origin={origin}
+            destination={destination}
+            overlapPct={topMatch?.route_overlap_pct ?? 96}
+            seats={topMatch?.available_seats ?? 2}
+          />
+          {topMatch && (
+            <div
+              className="match-float"
+              style={{ cursor: "pointer" }}
+              onClick={() => setActive("find")}
+            >
+              <MatchRing value={topMatch.match_score} small />
+              <div>
+                <strong>Excellent match available</strong>
+                <span>
+                  <b>{topMatch.available_seats} seat{topMatch.available_seats === 1 ? "" : "s"}</b> · ₹{formatInr(topMatch.estimated_saving_inr)} estimated saving
+                </span>
+              </div>
+              <Icon name="chevron" />
             </div>
-            <Icon name="chevron" />
-          </div>
+          )}
         </div>
       </section>
 
-      <ImpactStrip />
+      <ImpactStrip dashboard={dashboard} />
 
       <ProviderDashboardSection
         offeredRides={offeredRides}
@@ -350,10 +430,7 @@ function Home({
           ].map((item, i) => (
             <div className="process-step" key={item[1]}>
               <span>{item[0]}</span>
-              <div>
-                <strong>{item[1]}</strong>
-                <small>{item[2]}</small>
-              </div>
+              <div><strong>{item[1]}</strong><small>{item[2]}</small></div>
               {i < 3 && <Icon name="arrow" size={18} />}
             </div>
           ))}
@@ -363,128 +440,72 @@ function Home({
   );
 }
 
-const matches = [
-  {
-    name: "Aman Sharma",
-    initials: "AS",
-    score: 94,
-    time: "8:05 AM",
-    overlap: 96,
-    compatibility: 91,
-    detour: "1.2 km",
-    seats: 2,
-    saving: 42,
-    tone: "green",
-  },
-  {
-    name: "Neha Kapoor",
-    initials: "NK",
-    score: 89,
-    time: "8:10 AM",
-    overlap: 92,
-    compatibility: 86,
-    detour: "0.8 km",
-    seats: 1,
-    saving: 38,
-    tone: "sand",
-  },
-  {
-    name: "Arjun Mehta",
-    initials: "AM",
-    score: 84,
-    time: "7:50 AM",
-    overlap: 88,
-    compatibility: 82,
-    detour: "1.6 km",
-    seats: 3,
-    saving: 35,
-    tone: "blue",
-  },
-];
-
 function MatchCard({
   match,
-  requested,
   onRequest,
+  requesting,
+  requested,
 }: {
-  match: (typeof matches)[0];
-  requested: boolean;
+  match: MatchCardOut;
   onRequest: () => void;
+  requesting: boolean;
+  requested: boolean;
 }) {
   return (
     <article className="match-card">
       <div className="match-head">
-        <div className={`avatar ${match.tone}`}>
-          {match.initials}
-          <span>
-            <Icon name="shield" size={10} />
-          </span>
+        <div className={`avatar ${match.driver.avatar_tone}`}>
+          {match.driver.initials}
+          <span><Icon name="shield" size={10} /></span>
         </div>
         <div className="person">
-          <h3>{match.name}</h3>
+          <h3>{match.driver.full_name}</h3>
           <p>
-            Verified RBU Student <span>• 24 shared trips</span>
+            Verified {match.driver.campus_name.replace(" Campus", "")} Student{" "}
+            <span>• {match.driver.shared_trips_count} shared trips</span>
           </p>
         </div>
-        <MatchRing value={match.score} small />
+        <MatchRing value={match.match_score} small />
       </div>
       <div className="mini-route">
         <span></span>
-        <strong>Palampur</strong>
+        <strong>{match.origin_name}</strong>
         <i></i>
         <Icon name="car" size={17} />
         <i></i>
         <span></span>
-        <strong>RBU</strong>
-        <b>{match.time}</b>
+        <strong>{match.destination_name.replace(" Campus", "")}</strong>
+        <b>{match.departure_label}</b>
       </div>
       <div className="match-metrics">
         <div>
           <span>Route overlap</span>
-          <strong>{match.overlap}%</strong>
-          <i>
-            <em style={{ width: `${match.overlap}%` }}></em>
-          </i>
+          <strong>{match.route_overlap_pct}%</strong>
+          <i><em style={{ width: `${match.route_overlap_pct}%` }}></em></i>
         </div>
         <div>
           <span>Time compatibility</span>
-          <strong>{match.compatibility}%</strong>
-          <i>
-            <em style={{ width: `${match.compatibility}%` }}></em>
-          </i>
+          <strong>{match.time_compatibility_pct}%</strong>
+          <i><em style={{ width: `${match.time_compatibility_pct}%` }}></em></i>
         </div>
-        <div>
-          <span>Detour</span>
-          <strong>{match.detour}</strong>
-        </div>
-        <div>
-          <span>Seats</span>
-          <strong>{match.seats} available</strong>
-        </div>
+        <div><span>Detour</span><strong>{match.detour_km} km</strong></div>
+        <div><span>Seats</span><strong>{match.available_seats} available</strong></div>
       </div>
       <p className="why-match">
         <Icon name="spark" size={16} />
         <span>
-          Recommended because your routes overlap by <b>{match.overlap}%</b> and
-          departure times are only{" "}
-          {Math.abs(480 - Number(match.time.split(":")[1].split(" ")[0])) || 5}{" "}
-          minutes apart.
+          Recommended because your routes overlap by <b>{match.route_overlap_pct}%</b> and departure times are only{" "}
+          {match.time_diff_minutes} minute{match.time_diff_minutes === 1 ? "" : "s"} apart.
         </span>
       </p>
       <div className="match-footer">
-        <span>
-          <small>YOU SAVE</small>
-          <strong>₹{match.saving}</strong>
-        </span>
+        <span><small>YOU SAVE</small><strong>₹{formatInr(match.estimated_saving_inr)}</strong></span>
         <div>
-          <Button variant="text">View Route</Button>
-          <Button
-            variant={requested ? "secondary" : "primary"}
-            icon={requested ? "check" : undefined}
-            disabled={requested}
-            onClick={onRequest}
-          >
-            {requested ? "Requested" : "Request Ride"}
+          <Button variant="text" onClick={onRequest} disabled={requested || requesting}>
+            {match.has_ac ? "AC Ride" : "Standard"}
+          </Button>
+          <Button onClick={onRequest} disabled={requested || requesting}>
+            {requested ? "Requested" : requesting ? "Sending..." : "Request Ride"}
           </Button>
         </div>
       </div>
@@ -493,36 +514,63 @@ function MatchCard({
 }
 
 function FindRide({
-  requestedDrivers,
-  onRequestDriver,
+  matches,
+  origin,
+  setOrigin,
+  destination,
+  setDestination,
+  departureTime,
+  setDepartureTime,
+  acOnly,
+  setAcOnly,
+  maxDetour,
+  setMaxDetour,
+  onSearch,
+  onRequestRide,
+  requestingTripId,
+  requestedTripIds,
+  loading,
 }: {
-  requestedDrivers: string[];
-  onRequestDriver: (name: string) => void;
+  matches: MatchCardOut[];
+  origin: string;
+  setOrigin: (v: string) => void;
+  destination: string;
+  setDestination: (v: string) => void;
+  departureTime: string;
+  setDepartureTime: (v: string) => void;
+  acOnly: boolean;
+  setAcOnly: (v: boolean) => void;
+  maxDetour: number;
+  setMaxDetour: (v: number) => void;
+  onSearch: () => void;
+  onRequestRide: (match: MatchCardOut) => void;
+  requestingTripId: string | null;
+  requestedTripIds: Set<string>;
+  loading: boolean;
 }) {
+  const [showFilters, setShowFilters] = useState(false);
+
   return (
     <main className="find-page">
       <section className="search-header page">
         <div>
           <p className="eyebrow">SMART ROUTE MATCHING</p>
           <h1>Find your best commute.</h1>
-          <p>
-            We compare route overlap, departure time, detour and available
-            capacity.
-          </p>
+          <p>We compare route overlap, departure time, detour and available capacity.</p>
         </div>
         <div className="search-bar">
           <label>
             <span>FROM</span>
             <div>
               <Icon name="pin" size={17} />
-              <input value="Palampur" readOnly />
+              <input value={origin} onChange={(e) => setOrigin(e.target.value)} />
             </div>
           </label>
           <label>
             <span>TO</span>
             <div>
               <Icon name="pin" size={17} />
-              <input value="RBU Campus" readOnly />
+              <input value={destination} onChange={(e) => setDestination(e.target.value)} />
             </div>
           </label>
           <label>
@@ -536,48 +584,87 @@ function FindRide({
             <span>DEPARTURE</span>
             <div>
               <Icon name="clock" size={17} />
-              <input value="08:00 AM" readOnly />
+              <input
+                type="time"
+                value={departureTime}
+                onChange={(e) => setDepartureTime(e.target.value)}
+              />
             </div>
           </label>
-          <Button>Find Matches</Button>
+          <Button onClick={onSearch} disabled={loading}>
+            {loading ? "Searching..." : "Find Matches"}
+          </Button>
         </div>
+        {showFilters && (
+          <div style={{ display: "flex", gap: "16px", marginTop: "12px", flexWrap: "wrap", alignItems: "center" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px" }}>
+              <span>Max detour: <strong>{maxDetour} km</strong></span>
+              <input
+                type="range"
+                min="1"
+                max="10"
+                step="0.5"
+                value={maxDetour}
+                onChange={(e) => setMaxDetour(Number(e.target.value))}
+              />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px" }}>
+              <input
+                type="checkbox"
+                checked={acOnly}
+                onChange={(e) => setAcOnly(e.target.checked)}
+              />
+              <span>AC vehicles only</span>
+            </label>
+            <Button variant="secondary" onClick={onSearch}>Apply</Button>
+          </div>
+        )}
       </section>
+
       <section className="results-layout">
         <div className="results-list">
           <div className="results-title">
             <div>
-              <h2>3 strong matches</h2>
+              <h2>{matches.length} strong {matches.length === 1 ? "match" : "matches"}</h2>
               <p>Sorted by best overall compatibility</p>
             </div>
-            <button type="button" className="filter-btn">
-              Filters <span>2</span>
+            <button type="button" className="filter-btn" onClick={() => setShowFilters((s) => !s)}>
+              Filters <span>{(acOnly ? 1 : 0) + (maxDetour < 5 ? 1 : 0)}</span>
             </button>
           </div>
-          {matches.map((match) => (
-            <MatchCard
-              key={match.name}
-              match={match}
-              requested={requestedDrivers.includes(match.name)}
-              onRequest={() => onRequestDriver(match.name)}
-            />
-          ))}
+          {matches.length === 0 ? (
+            <div className="empty-state" style={{ marginTop: "16px" }}>
+              <p>No active rides matched those filters. Try increasing max detour or clearing AC filter.</p>
+            </div>
+          ) : (
+            matches.map((match) => (
+              <MatchCard
+                key={match.trip_id}
+                match={match}
+                onRequest={() => onRequestRide(match)}
+                requesting={requestingTripId === match.trip_id}
+                requested={requestedTripIds.has(match.trip_id)}
+              />
+            ))
+          )}
         </div>
         <aside className="sticky-map">
           <div className="map-top">
-            <span>
-              <i></i>Your route
-            </span>
-            <span>
-              <i></i>Matched trips
-            </span>
-            <button type="button">Expand map</button>
+            <span><i></i>Your route</span>
+            <span><i></i>Matched trips</span>
+            <button type="button" onClick={onSearch}>Refresh</button>
           </div>
-          <RouteVisual />
+          <RouteVisual
+            origin={origin}
+            destination={destination}
+            overlapPct={matches[0]?.route_overlap_pct ?? 96}
+            seats={matches[0]?.available_seats ?? 2}
+          />
           <div className="map-insight">
             <Icon name="route" />
             <div>
               <strong>High route density</strong>
-              <span>12 students commute along this corridor</span>
+              <span>{matches.length} active vehicle{matches.length === 1 ? "" : "s"} along this corridor</span>
             </div>
           </div>
         </aside>
@@ -587,17 +674,115 @@ function FindRide({
 }
 
 function Trips({
-  offeredRides,
-  rideRequests,
+  trips,
+  openOffer,
   onManageRequests,
-  onOpenOffer,
+  onCancelTrip,
+  onCompleteTrip,
 }: {
-  offeredRides: OfferedRide[];
-  rideRequests: RideRequest[];
+  trips: TripsListResponse | null;
+  openOffer: () => void;
   onManageRequests: () => void;
-  onOpenOffer: () => void;
+  onCancelTrip: (tripId: string) => void;
+  onCompleteTrip: (tripId: string) => void;
 }) {
-  const [tab, setTab] = useState<"upcoming" | "offered" | "completed">("upcoming");
+  const [tab, setTab] = useState<"upcoming" | "active" | "completed">("upcoming");
+
+  const upcomingList = trips?.upcoming ?? [];
+  const activeList = trips?.active ?? [];
+  const completedList = trips?.completed ?? [];
+  const visible = tab === "upcoming" ? upcomingList : tab === "active" ? activeList : completedList;
+
+  const renderTripRow = (item: TripTimelineItem, idx: number) => {
+    const dt = new Date(item.departure_at);
+    const timeStr = dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
+    const [clockPart, ampmPart] = timeStr.split(" ");
+    const statusLabel = (item.request_status ?? item.status).toUpperCase();
+    const isCompleted = item.status === "completed";
+    const isRequested = item.request_status === "requested";
+
+    return (
+      <div key={item.id}>
+        <div className="timeline-day">
+          <span>
+            {dt.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }).toUpperCase()}
+          </span>
+          <i></i>
+        </div>
+        <article
+          className={`trip-row ${idx === 0 && tab === "upcoming" ? "featured" : ""} ${
+            isCompleted ? "completed" : ""
+          }`}
+        >
+          <div className="trip-time">
+            <strong>{clockPart}</strong>
+            <span>{ampmPart}</span>
+            <small>{item.role === "driver" ? "Driving" : "Riding"}</small>
+          </div>
+          <div className="trip-route">
+            <div><span></span><i></i><span></span></div>
+            <p>
+              <strong>{item.origin_name}</strong>
+              {item.origin_landmark && <small>{item.origin_landmark}</small>}
+            </p>
+            <Icon name="arrow" />
+            <p>
+              <strong>{item.destination_name}</strong>
+              {item.destination_gate && <small>{item.destination_gate}</small>}
+            </p>
+          </div>
+
+          {isCompleted ? (
+            <div className="completed-impact">
+              <span><Icon name="leaf" size={16} />₹{formatInr(item.estimated_saving_inr)} saved</span>
+              <span>{item.estimated_co2_kg} kg CO₂ avoided</span>
+            </div>
+          ) : (
+            <div className="trip-people">
+              <div className="avatar-stack">
+                <span>{item.driver.initials}</span>
+                {item.passengers.slice(0, 2).map((p) => (
+                  <span key={p.id}>{p.initials}</span>
+                ))}
+              </div>
+              <p>
+                <strong>{item.driver.full_name.split(" ")[0]} is driving</strong>
+                <small>
+                  {item.passengers.length} passenger{item.passengers.length === 1 ? "" : "s"} ·{" "}
+                  {item.available_seats} seat{item.available_seats === 1 ? "" : "s"} left
+                </small>
+              </p>
+            </div>
+          )}
+
+          <div className={`trip-status ${isRequested ? "muted" : ""} ${isCompleted ? "done" : ""}`}>
+            <span>{statusLabel}</span>
+            <strong>
+              {isCompleted
+                ? `Shared with ${Math.max(1, item.passengers.length)} student(s)`
+                : item.match_score
+                ? `${item.match_score}% matched`
+                : isRequested
+                ? "Awaiting response"
+                : `${item.available_seats} seats open`}
+            </strong>
+          </div>
+
+          {item.role === "driver" && item.status === "upcoming" ? (
+            <div style={{ display: "flex", gap: "6px" }}>
+              <Button variant="text" onClick={onManageRequests}>Requests</Button>
+              <Button variant="text" onClick={() => onCompleteTrip(item.id)}>Done</Button>
+              <Button variant="secondary" onClick={() => onCancelTrip(item.id)}>Cancel</Button>
+            </div>
+          ) : (
+            <button type="button" className="round-arrow" aria-label="Trip details">
+              <Icon name="chevron" />
+            </button>
+          )}
+        </article>
+      </div>
+    );
+  };
 
   return (
     <main className="page trips-page">
@@ -605,371 +790,140 @@ function Trips({
         <div>
           <p className="eyebrow">MY TRIPS</p>
           <h1>Your commute timeline.</h1>
-          <p>Every planned, offered, active and completed shared journey.</p>
+          <p>Every planned, active and completed shared journey.</p>
         </div>
-        <Button icon="plus" onClick={onOpenOffer}>
-          Offer a Ride
-        </Button>
+        <Button icon="plus" onClick={openOffer}>Plan a Trip</Button>
       </div>
       <div className="tabs">
-        <button
-          type="button"
-          className={tab === "upcoming" ? "active" : ""}
-          onClick={() => setTab("upcoming")}
-        >
-          Upcoming <span>2</span>
+        <button type="button" className={tab === "upcoming" ? "active" : ""} onClick={() => setTab("upcoming")}>
+          Upcoming <span>{upcomingList.length}</span>
         </button>
-        <button
-          type="button"
-          className={tab === "offered" ? "active" : ""}
-          onClick={() => setTab("offered")}
-        >
-          Offered Rides <span>{offeredRides.length}</span>
+        <button type="button" className={tab === "active" ? "active" : ""} onClick={() => setTab("active")}>
+          Active {activeList.length > 0 && <span>{activeList.length}</span>}
         </button>
-        <button
-          type="button"
-          className={tab === "completed" ? "active" : ""}
-          onClick={() => setTab("completed")}
-        >
-          Completed <span>18</span>
+        <button type="button" className={tab === "completed" ? "active" : ""} onClick={() => setTab("completed")}>
+          Completed <span>{completedList.length}</span>
         </button>
       </div>
-
-      {tab === "upcoming" && (
-        <section className="timeline">
-          <div className="timeline-day">
-            <span>TODAY</span>
-            <i></i>
+      <section className="timeline">
+        {visible.length === 0 ? (
+          <div className="empty-state" style={{ marginTop: "16px" }}>
+            <p>No {tab} trips right now. Offer or request a ride to fill your timeline.</p>
           </div>
-          <article className="trip-row featured">
-            <div className="trip-time">
-              <strong>08:00</strong>
-              <span>AM</span>
-              <small>in 42 min</small>
-            </div>
-            <div className="trip-route">
-              <div>
-                <span></span>
-                <i></i>
-                <span></span>
-              </div>
-              <p>
-                <strong>Palampur</strong>
-                <small>Neugal Café pickup</small>
-              </p>
-              <Icon name="arrow" />
-              <p>
-                <strong>RBU Campus</strong>
-                <small>Main Gate</small>
-              </p>
-            </div>
-            <div className="trip-people">
-              <div className="avatar-stack">
-                <span>AS</span>
-                <span>RK</span>
-                <span>+1</span>
-              </div>
-              <p>
-                <strong>Aman is driving</strong>
-                <small>2 passengers · 1 seat left</small>
-              </p>
-            </div>
-            <div className="trip-status">
-              <span>CONFIRMED</span>
-              <strong>94% matched</strong>
-            </div>
-            <button type="button" className="round-arrow" aria-label="View trip">
-              <Icon name="chevron" />
-            </button>
-          </article>
-          <div className="timeline-day">
-            <span>WED, 20 MAR</span>
-            <i></i>
-          </div>
-          <article className="trip-row">
-            <div className="trip-time">
-              <strong>08:10</strong>
-              <span>AM</span>
-            </div>
-            <div className="trip-route">
-              <div>
-                <span></span>
-                <i></i>
-                <span></span>
-              </div>
-              <p>
-                <strong>Palampur</strong>
-                <small>Bus Stand</small>
-              </p>
-              <Icon name="arrow" />
-              <p>
-                <strong>RBU Campus</strong>
-                <small>North Gate</small>
-              </p>
-            </div>
-            <div className="trip-people">
-              <div className="avatar-stack">
-                <span>NK</span>
-              </div>
-              <p>
-                <strong>Neha is driving</strong>
-                <small>1 passenger · 2 seats left</small>
-              </p>
-            </div>
-            <div className="trip-status muted">
-              <span>REQUESTED</span>
-              <strong>Awaiting response</strong>
-            </div>
-            <button type="button" className="round-arrow" aria-label="View trip">
-              <Icon name="chevron" />
-            </button>
-          </article>
-        </section>
-      )}
-
-      {tab === "offered" && (
-        <section className="timeline">
-          <div className="timeline-day">
-            <span>HOSTED BY YOU</span>
-            <i></i>
-          </div>
-          {offeredRides.map((ride) => {
-            const filled = getFilledSeats(ride.id, rideRequests);
-            const open = Math.max(0, ride.totalSeats - filled);
-            const pendingCount = rideRequests.filter(
-              (r) => r.rideId === ride.id && r.status === "pending"
-            ).length;
-            const acceptedRiders = rideRequests.filter(
-              (r) => r.rideId === ride.id && r.status === "accepted"
-            );
-
-            return (
-              <article key={ride.id} className="trip-row featured">
-                <div className="trip-time">
-                  <strong>{ride.departureTime.split(" ")[0]}</strong>
-                  <span>{ride.departureTime.split(" ")[1] ?? "AM"}</span>
-                  <small>{ride.dateLabel}</small>
-                </div>
-                <div className="trip-route">
-                  <div>
-                    <span></span>
-                    <i></i>
-                    <span></span>
-                  </div>
-                  <p>
-                    <strong>{ride.origin}</strong>
-                    <small>{ride.originDetail}</small>
-                  </p>
-                  <Icon name="arrow" />
-                  <p>
-                    <strong>{ride.destination}</strong>
-                    <small>{ride.destinationDetail}</small>
-                  </p>
-                </div>
-                <div className="trip-people">
-                  <div className="avatar-stack">
-                    {acceptedRiders.length > 0 ? (
-                      acceptedRiders.map((rider) => (
-                        <span key={rider.id}>{rider.requesterInitials}</span>
-                      ))
-                    ) : (
-                      <span>0</span>
-                    )}
-                  </div>
-                  <p>
-                    <strong>You are driving ({ride.vehicleType})</strong>
-                    <small>
-                      {filled} confirmed · {open} seats left
-                    </small>
-                  </p>
-                </div>
-                <div className={`trip-status ${pendingCount > 0 ? "muted" : ""}`}>
-                  <span>
-                    {ride.paused
-                      ? "PAUSED"
-                      : pendingCount > 0
-                        ? `${pendingCount} PENDING`
-                        : "ACTIVE"}
-                  </span>
-                  <strong>
-                    {pendingCount > 0
-                      ? "Needs review"
-                      : `${open} seats open`}
-                  </strong>
-                </div>
-                <button
-                  type="button"
-                  className="round-arrow"
-                  onClick={onManageRequests}
-                  aria-label="Manage ride requests"
-                >
-                  <Icon name="chevron" />
-                </button>
-              </article>
-            );
-          })}
-        </section>
-      )}
-
-      {tab === "completed" && (
-        <section className="timeline">
-          <div className="timeline-day">
-            <span>LAST WEEK</span>
-            <i></i>
-          </div>
-          <article className="trip-row completed">
-            <div className="trip-time">
-              <strong>07:55</strong>
-              <span>AM</span>
-              <small>14 Mar</small>
-            </div>
-            <div className="trip-route">
-              <div>
-                <span></span>
-                <i></i>
-                <span></span>
-              </div>
-              <p>
-                <strong>Palampur</strong>
-              </p>
-              <Icon name="arrow" />
-              <p>
-                <strong>RBU Campus</strong>
-              </p>
-            </div>
-            <div className="completed-impact">
-              <span>
-                <Icon name="leaf" size={16} />
-                ₹42 saved
-              </span>
-              <span>2.4 kg CO₂ avoided</span>
-            </div>
-            <div className="trip-status done">
-              <span>COMPLETED</span>
-              <strong>Shared with 2 students</strong>
-            </div>
-            <button type="button" className="round-arrow" aria-label="View trip">
-              <Icon name="chevron" />
-            </button>
-          </article>
-        </section>
-      )}
+        ) : (
+          visible.map((item, idx) => renderTripRow(item, idx))
+        )}
+      </section>
     </main>
   );
 }
 
-function Impact() {
+function Impact({
+  impact,
+  community,
+}: {
+  impact: ImpactSummaryOut | null;
+  community: CommunityImpactOut | null;
+}) {
+  const totalSaved = impact ? formatInr(impact.total_saved_inr) : "1,240";
+  const monthDelta = impact?.month_delta_pct ?? 18;
+  const thisWeek = impact ? formatInr(impact.this_week_saved_inr) : "326";
+  const series = impact?.weekly_series ?? [
+    { label: "W1", amount_inr: 95, height_pct: 38 },
+    { label: "W2", amount_inr: 135, height_pct: 55 },
+    { label: "W3", amount_inr: 118, height_pct: 48 },
+    { label: "W4", amount_inr: 175, height_pct: 71 },
+    { label: "W5", amount_inr: 148, height_pct: 60 },
+    { label: "W6", amount_inr: 192, height_pct: 78 },
+    { label: "W7", amount_inr: 168, height_pct: 68 },
+    { label: "W8", amount_inr: 209, height_pct: 92 },
+  ];
+
   return (
     <main className="page impact-page">
       <div className="impact-hero">
         <div>
-          <p className="eyebrow">YOUR IMPACT · MARCH</p>
-          <h1>
-            Your commute is making
-            <br />a difference.
-          </h1>
-          <p>
-            Every shared route reduces cost, traffic and unnecessary emissions.
-          </p>
+          <p className="eyebrow">YOUR IMPACT · THIS MONTH</p>
+          <h1>Your commute is making<br />a difference.</h1>
+          <p>Every shared route reduces cost, traffic and unnecessary emissions.</p>
         </div>
         <div className="big-saving">
           <small>TOTAL SAVED</small>
-          <strong>
-            <sup>₹</sup>1,240
-          </strong>
-          <span>
-            <i>+18%</i> from last month
-          </span>
+          <strong><sup>₹</sup>{totalSaved}</strong>
+          <span><i>+{monthDelta}%</i> from last month</span>
         </div>
       </div>
+
       <section className="impact-grid">
         <div className="chart-panel">
           <div className="panel-heading">
             <div>
               <span>WEEKLY SAVINGS</span>
-              <strong>
-                ₹326 <small>this week</small>
-              </strong>
+              <strong>₹{thisWeek} <small>this week</small></strong>
             </div>
-            <button type="button">
-              Last 8 weeks <Icon name="chevron" size={14} />
-            </button>
+            <button type="button">Last {series.length} weeks <Icon name="chevron" size={14} /></button>
           </div>
           <div className="bar-chart">
-            {[38, 55, 48, 71, 60, 78, 68, 92].map((h, i) => (
-              <div key={i}>
-                <span style={{ height: `${h}%` }} className={i === 7 ? "active" : ""}>
-                  {i === 7 && <b>₹326</b>}
+            {series.map((pt, i) => (
+              <div key={pt.label}>
+                <span
+                  style={{ height: `${pt.height_pct}%` }}
+                  className={i === series.length - 1 ? "active" : ""}
+                >
+                  {i === series.length - 1 && <b>₹{formatInr(pt.amount_inr)}</b>}
                 </span>
-                <small>W{i + 1}</small>
+                <small>{pt.label}</small>
               </div>
             ))}
           </div>
         </div>
+
         <div className="impact-totals">
           <div>
-            <span className="metric-icon">
-              <Icon name="route" />
-            </span>
-            <strong>18</strong>
+            <span className="metric-icon"><Icon name="route" /></span>
+            <strong>{impact?.shared_trips_total ?? 18}</strong>
             <p>shared trips</p>
-            <small>6 this month</small>
+            <small>{impact?.shared_trips_month ?? 6} this month</small>
           </div>
           <div>
-            <span className="metric-icon">
-              <Icon name="leaf" />
-            </span>
-            <strong>42 kg</strong>
+            <span className="metric-icon"><Icon name="leaf" /></span>
+            <strong>{impact?.co2_avoided_kg ?? 42} kg</strong>
             <p>CO₂ avoided</p>
-            <small>≈ 2 planted trees</small>
+            <small>≈ {impact?.planted_trees_equiv ?? 2} planted trees</small>
           </div>
           <div>
-            <span className="metric-icon">
-              <Icon name="users" />
-            </span>
-            <strong>27</strong>
+            <span className="metric-icon"><Icon name="users" /></span>
+            <strong>{impact?.shared_seats_total ?? 27}</strong>
             <p>shared seats</p>
-            <small>72% utilization</small>
+            <small>{impact?.seat_utilization_pct ?? 72}% utilization</small>
           </div>
         </div>
+
         <div className="distance-story">
           <div className="orbit">
-            <span>
-              86<small>KM</small>
-            </span>
-            <i></i>
-            <i></i>
-            <i></i>
+            <span>{Math.round(impact?.distance_avoided_km ?? 86)}<small>KM</small></span>
+            <i></i><i></i><i></i>
           </div>
           <div>
             <p className="eyebrow">THIS MONTH</p>
             <h2>
-              You avoided approximately 86 km of unnecessary vehicle travel.
+              You avoided approximately {Math.round(impact?.distance_avoided_km ?? 86)} km of unnecessary vehicle travel.
             </h2>
             <p>
-              That’s roughly the distance from Palampur to Mandi—removed from
-              the road through better seat sharing.
+              That’s roughly the distance from Palampur to Mandi—removed from the road through better seat sharing.
             </p>
           </div>
         </div>
+
         <div className="community-panel">
           <div>
-            <p className="eyebrow">RBU COMMUNITY</p>
+            <p className="eyebrow">{(community?.campus_name ?? "RBU").replace(" Campus", "").toUpperCase()} COMMUNITY</p>
             <h2>Together, students are travelling smarter.</h2>
           </div>
           <div className="community-stats">
-            <span>
-              <strong>₹52.4K</strong>
-              <small>total saved</small>
-            </span>
-            <span>
-              <strong>432</strong>
-              <small>shared trips</small>
-            </span>
-            <span>
-              <strong>680 kg</strong>
-              <small>CO₂ avoided</small>
-            </span>
+            <span><strong>₹{formatInr(community?.total_saved_inr ?? 1240)}</strong><small>total saved</small></span>
+            <span><strong>{community?.shared_trips ?? 8}</strong><small>shared trips</small></span>
+            <span><strong>{community?.co2_avoided_kg ?? 42} kg</strong><small>CO₂ avoided</small></span>
           </div>
         </div>
       </section>
@@ -979,45 +933,68 @@ function Impact() {
 
 function OfferDrawer({
   close,
-  publish,
+  onPublish,
 }: {
   close: () => void;
-  publish: (ride: Omit<OfferedRide, "id" | "paused">) => void;
+  onPublish: (payload: {
+    origin_name: string;
+    origin_landmark: string;
+    destination_name: string;
+    destination_gate: string;
+    departure_at: string;
+    vehicle_type: "car" | "bike";
+    total_seats: number;
+    max_detour_km: number;
+    pickup_flexibility_min: number;
+    has_ac: boolean;
+  }) => Promise<void>;
 }) {
   const [step, setStep] = useState(1);
-  const [pickup, setPickup] = useState("Palampur, Neugal Café");
-  const [destination, setDestination] = useState("RBU Campus, Main Gate");
-  const [dateLabel, setDateLabel] = useState("Thu · 21 Mar");
-  const [departureTime, setDepartureTime] = useState("08:30 AM");
-  const [vehicleType, setVehicleType] = useState<"Car" | "Bike">("Car");
+  const [origin, setOrigin] = useState("Palampur");
+  const [landmark, setLandmark] = useState("Neugal Café");
+  const [destination, setDestination] = useState("RBU Campus");
+  const [gate, setGate] = useState("Main Gate");
+  const [dateStr, setDateStr] = useState(() => new Date().toISOString().slice(0, 10));
+  const [timeStr, setTimeStr] = useState("08:00");
+  const [vehicleType, setVehicleType] = useState<"car" | "bike">("car");
   const [seats, setSeats] = useState(2);
-  const [maxDetourKm, setMaxDetourKm] = useState(2);
-  const [pickupFlexibilityMin, setPickupFlexibilityMin] = useState(10);
-  const [airConditioned, setAirConditioned] = useState(true);
+  const [maxDetour, setMaxDetour] = useState(2);
+  const [flexibility, setFlexibility] = useState(10);
+  const [hasAc, setHasAc] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleVehicleChange = (type: "Car" | "Bike") => {
+  const handleVehicleSelect = (type: "car" | "bike") => {
     setVehicleType(type);
-    if (type === "Bike") setSeats(1);
-    else if (seats < 1) setSeats(2);
+    if (type === "bike") {
+      setSeats(1);
+      setHasAc(false);
+    } else if (seats < 1 || seats > 4) {
+      setSeats(2);
+    }
   };
 
-  const handlePublish = () => {
-    const [originCity, ...originRest] = pickup.split(",");
-    const [destCity, ...destRest] = destination.split(",");
-    publish({
-      origin: originCity.trim() || "Palampur",
-      originDetail: originRest.join(",").trim() || "Custom Pickup",
-      destination: destCity.trim() || "RBU Campus",
-      destinationDetail: destRest.join(",").trim() || "Main Gate",
-      dateLabel: dateLabel.trim() || "Today",
-      departureTime: departureTime.trim() || "08:30 AM",
-      vehicleType,
-      totalSeats: seats,
-      maxDetourKm,
-      pickupFlexibilityMin,
-      airConditioned,
-    });
+  const handlePublish = async () => {
+    setSubmitting(true);
+    try {
+      const departureIso = new Date(`${dateStr}T${timeStr}:00`).toISOString();
+      await onPublish({
+        origin_name: origin,
+        origin_landmark: landmark,
+        destination_name: destination,
+        destination_gate: gate,
+        departure_at: departureIso,
+        vehicle_type: vehicleType,
+        total_seats: seats,
+        max_detour_km: maxDetour,
+        pickup_flexibility_min: flexibility,
+        has_ac: hasAc,
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  const maxAllowedSeats = vehicleType === "bike" ? 1 : 4;
 
   return (
     <div className="overlay" onMouseDown={close}>
@@ -1027,9 +1004,7 @@ function OfferDrawer({
             <span>OFFER A RIDE</span>
             <strong>Register your commute</strong>
           </div>
-          <button type="button" className="icon-btn" onClick={close} aria-label="Close drawer">
-            <Icon name="close" />
-          </button>
+          <button type="button" className="icon-btn" onClick={close}><Icon name="close" /></button>
         </div>
         <div className="stepper">
           {["Route", "Vehicle", "Preferences", "Review"].map((label, i) => (
@@ -1039,6 +1014,7 @@ function OfferDrawer({
             </div>
           ))}
         </div>
+
         <div className="drawer-body">
           {step === 1 && (
             <>
@@ -1046,49 +1022,52 @@ function OfferDrawer({
               <h2>Where are you driving?</h2>
               <div className="form-grid">
                 <label>
-                  <span>PICKUP</span>
+                  <span>PICKUP AREA</span>
                   <div>
                     <Icon name="pin" />
-                    <input
-                      value={pickup}
-                      onChange={(e) => setPickup(e.target.value)}
-                    />
+                    <input value={origin} onChange={(e) => setOrigin(e.target.value)} />
+                  </div>
+                </label>
+                <label>
+                  <span>LANDMARK</span>
+                  <div>
+                    <Icon name="pin" />
+                    <input value={landmark} onChange={(e) => setLandmark(e.target.value)} />
                   </div>
                 </label>
                 <label>
                   <span>DESTINATION</span>
                   <div>
                     <Icon name="pin" />
-                    <input
-                      value={destination}
-                      onChange={(e) => setDestination(e.target.value)}
-                    />
+                    <input value={destination} onChange={(e) => setDestination(e.target.value)} />
+                  </div>
+                </label>
+                <label>
+                  <span>GATE</span>
+                  <div>
+                    <Icon name="pin" />
+                    <input value={gate} onChange={(e) => setGate(e.target.value)} />
                   </div>
                 </label>
                 <label>
                   <span>DATE</span>
                   <div>
                     <Icon name="calendar" />
-                    <input
-                      value={dateLabel}
-                      onChange={(e) => setDateLabel(e.target.value)}
-                    />
+                    <input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} />
                   </div>
                 </label>
                 <label>
                   <span>DEPARTURE</span>
                   <div>
                     <Icon name="clock" />
-                    <input
-                      value={departureTime}
-                      onChange={(e) => setDepartureTime(e.target.value)}
-                    />
+                    <input type="time" value={timeStr} onChange={(e) => setTimeStr(e.target.value)} />
                   </div>
                 </label>
               </div>
-              <RouteVisual compact />
+              <RouteVisual compact origin={origin} destination={destination} seats={seats} />
             </>
           )}
+
           {step === 2 && (
             <>
               <p className="eyebrow">STEP 2 — VEHICLE</p>
@@ -1096,8 +1075,8 @@ function OfferDrawer({
               <div className="vehicle-choice">
                 <button
                   type="button"
-                  className={vehicleType === "Car" ? "active" : ""}
-                  onClick={() => handleVehicleChange("Car")}
+                  className={vehicleType === "car" ? "active" : ""}
+                  onClick={() => handleVehicleSelect("car")}
                 >
                   <Icon name="car" size={28} />
                   <strong>Car</strong>
@@ -1105,8 +1084,8 @@ function OfferDrawer({
                 </button>
                 <button
                   type="button"
-                  className={vehicleType === "Bike" ? "active" : ""}
-                  onClick={() => handleVehicleChange("Bike")}
+                  className={vehicleType === "bike" ? "active" : ""}
+                  onClick={() => handleVehicleSelect("bike")}
                 >
                   <Icon name="route" size={28} />
                   <strong>Bike</strong>
@@ -1119,153 +1098,102 @@ function OfferDrawer({
                   <strong>How many students can join?</strong>
                 </div>
                 <div>
-                  <button
-                    type="button"
-                    onClick={() => setSeats((s) => Math.max(1, s - 1))}
-                    aria-label="Decrease seats"
-                  >
-                    −
-                  </button>
+                  <button type="button" onClick={() => setSeats((s) => Math.max(1, s - 1))}>−</button>
                   <strong>{seats}</strong>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSeats((s) =>
-                        Math.min(vehicleType === "Bike" ? 1 : 4, s + 1)
-                      )
-                    }
-                    aria-label="Increase seats"
-                  >
-                    +
-                  </button>
+                  <button type="button" onClick={() => setSeats((s) => Math.min(maxAllowedSeats, s + 1))}>+</button>
                 </div>
               </div>
               <div className="seat-map">
-                <span>
-                  <i>D</i>Driver
-                </span>
-                {Array.from({ length: vehicleType === "Bike" ? 1 : 3 }).map(
-                  (_, idx) => (
-                    <span
-                      key={idx}
-                      className={idx < seats ? "filled" : ""}
-                    >
-                      <i></i>
-                      {idx < seats ? "Open Seat" : "Reserved"}
-                    </span>
-                  )
-                )}
+                <span><i>D</i>Driver</span>
+                {Array.from({ length: maxAllowedSeats }).map((_, idx) => (
+                  <span key={idx} className={idx < seats ? "filled" : ""}>
+                    <i></i>{idx < seats ? "Open Seat" : "Reserved"}
+                  </span>
+                ))}
               </div>
             </>
           )}
+
           {step === 3 && (
             <>
               <p className="eyebrow">STEP 3 — PREFERENCES</p>
               <h2>Set your ride preferences.</h2>
               <div className="preference-list">
                 <div>
-                  <span>
-                    <b>Maximum detour</b>
-                    <small>How far can you divert for pickup?</small>
-                  </span>
-                  <strong>{maxDetourKm} km</strong>
+                  <span><b>Maximum detour</b><small>How far can you divert for pickup?</small></span>
+                  <strong>{maxDetour} km</strong>
                 </div>
                 <input
                   type="range"
                   min="0"
                   max="5"
-                  value={maxDetourKm}
-                  onChange={(e) => setMaxDetourKm(Number(e.target.value))}
+                  step="0.5"
+                  value={maxDetour}
+                  onChange={(e) => setMaxDetour(Number(e.target.value))}
                 />
                 <div>
-                  <span>
-                    <b>Pickup flexibility</b>
-                    <small>Wait time around departure</small>
-                  </span>
-                  <strong>{pickupFlexibilityMin} min</strong>
+                  <span><b>Pickup flexibility</b><small>Wait time around departure</small></span>
+                  <strong>{flexibility} min</strong>
                 </div>
                 <input
                   type="range"
                   min="0"
                   max="30"
                   step="5"
-                  value={pickupFlexibilityMin}
-                  onChange={(e) =>
-                    setPickupFlexibilityMin(Number(e.target.value))
-                  }
+                  value={flexibility}
+                  onChange={(e) => setFlexibility(Number(e.target.value))}
                 />
-                <div>
-                  <span>
-                    <b>Air conditioning</b>
-                    <small>Available during the ride</small>
-                  </span>
-                  <button
-                    type="button"
-                    className={`toggle ${airConditioned ? "active" : ""}`}
-                    onClick={() => setAirConditioned((v) => !v)}
-                    aria-label="Toggle air conditioning"
-                  >
-                    <i></i>
-                  </button>
-                </div>
+                {vehicleType === "car" && (
+                  <div>
+                    <span><b>Air conditioning</b><small>Available during the ride</small></span>
+                    <button
+                      type="button"
+                      className={`toggle ${hasAc ? "active" : ""}`}
+                      onClick={() => setHasAc((v) => !v)}
+                    >
+                      <i></i>
+                    </button>
+                  </div>
+                )}
               </div>
             </>
           )}
+
           {step === 4 && (
             <>
               <p className="eyebrow">STEP 4 — REVIEW</p>
               <h2>Your trip is ready to share.</h2>
               <div className="review-route">
-                <RouteVisual compact />
+                <RouteVisual compact origin={origin} destination={destination} seats={seats} />
                 <div>
-                  <span>
-                    <small>ROUTE</small>
-                    <strong>
-                      {pickup.split(",")[0]} → {destination.split(",")[0]}
-                    </strong>
-                  </span>
-                  <span>
-                    <small>DEPARTURE</small>
-                    <strong>
-                      {dateLabel} · {departureTime}
-                    </strong>
-                  </span>
-                  <span>
-                    <small>CAPACITY</small>
-                    <strong>
-                      {seats} available {seats === 1 ? "seat" : "seats"}
-                    </strong>
-                  </span>
+                  <span><small>ROUTE</small><strong>{origin} → {destination}</strong></span>
+                  <span><small>DEPARTURE</small><strong>{dateStr} · {formatTime24To12(timeStr)}</strong></span>
+                  <span><small>CAPACITY</small><strong>{seats} available {seats === 1 ? "seat" : "seats"}</strong></span>
                 </div>
               </div>
               <div className="review-impact">
                 <Icon name="leaf" />
                 <span>
-                  <strong>
-                    ₹{seats * 42} potential passenger savings
-                  </strong>
-                  <small>
-                    This trip could avoid an estimated {(seats * 2.4).toFixed(1)}{" "}
-                    kg CO₂.
-                  </small>
+                  <strong>₹{seats * 42} potential passenger savings</strong>
+                  <small>This trip could avoid an estimated {(seats * 2.4).toFixed(1)} kg CO₂.</small>
                 </span>
               </div>
             </>
           )}
         </div>
+
         <div className="drawer-footer">
           {step > 1 ? (
-            <Button variant="text" onClick={() => setStep(step - 1)}>
-              Back
-            </Button>
+            <Button variant="text" onClick={() => setStep(step - 1)}>Back</Button>
           ) : (
             <span></span>
           )}
           <Button
             icon={step < 4 ? "arrow" : undefined}
-            onClick={() => (step < 4 ? setStep(step + 1) : handlePublish())}
+            disabled={submitting}
+            onClick={() => (step < 4 ? setStep(step + 1) : void handlePublish())}
           >
-            {step < 4 ? "Continue" : "Publish Trip"}
+            {step < 4 ? "Continue" : submitting ? "Publishing..." : "Publish Trip"}
           </Button>
         </div>
       </aside>
@@ -1273,49 +1201,93 @@ function OfferDrawer({
   );
 }
 
-function RebalanceModal({ close }: { close: () => void }) {
-  const [accepted, setAccepted] = useState(false);
+function RebalanceModal({
+  close,
+  events,
+  onAccept,
+}: {
+  close: () => void;
+  events: RebalanceEventOut[];
+  onAccept: (eventId: string, selectedTripId: string) => Promise<void>;
+}) {
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
+  const [completedEvent, setCompletedEvent] = useState<RebalanceEventOut | null>(null);
+
+  const pendingEvent = events.find((e) => e.status === "pending") ?? events[0] ?? null;
+
+  const handleSelect = async (tripId: string) => {
+    if (!pendingEvent) return;
+    setAcceptingId(tripId);
+    try {
+      await onAccept(pendingEvent.id, tripId);
+      const selected = pendingEvent.candidates.find((c) => c.trip_id === tripId);
+      setCompletedEvent({
+        ...pendingEvent,
+        selected_trip_id: tripId,
+        reassigned_passengers: pendingEvent.reassigned_passengers + 1,
+        status: "reassigned",
+        candidates: selected ? [selected] : pendingEvent.candidates,
+      });
+    } finally {
+      setAcceptingId(null);
+    }
+  };
+
   return (
     <div className="overlay rebalance-overlay" onMouseDown={close}>
-      <section
-        className="rebalance-modal"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          className="icon-btn close-modal"
-          onClick={close}
-          aria-label="Close modal"
-        >
-          <Icon name="close" />
-        </button>
-        {!accepted ? (
+      <section className="rebalance-modal" onMouseDown={(e) => e.stopPropagation()}>
+        <button type="button" className="icon-btn close-modal" onClick={close}><Icon name="close" /></button>
+
+        {!pendingEvent ? (
+          <div className="success-state">
+            <span className="success-icon"><Icon name="shield" size={34} /></span>
+            <p className="eyebrow">ALL CAUGHT UP</p>
+            <h2>No active trip disruptions.</h2>
+            <p>If a driver cancels an upcoming commute, CommuteX will automatically find alternate seats here.</p>
+            <Button onClick={close}>Back to Dashboard</Button>
+          </div>
+        ) : completedEvent || pendingEvent.status === "reassigned" ? (
+          (() => {
+            const shown = completedEvent ?? pendingEvent;
+            const chosen =
+              shown.candidates.find((c) => c.trip_id === shown.selected_trip_id) ??
+              shown.candidates[0];
+            return (
+              <div className="success-state">
+                <span className="success-icon"><Icon name="shield" size={34} /></span>
+                <p className="eyebrow">TRIP SUCCESSFULLY REBALANCED</p>
+                <h2>You’re riding with {chosen?.driver_name.split(" ")[0] ?? "your new driver"}.</h2>
+                <p>
+                  Your new trip departs at {chosen?.departure_label ?? "08:05 AM"} with only a{" "}
+                  {chosen?.detour_km ?? 1.0} km detour.
+                </p>
+                <div>
+                  <span>
+                    <strong>{shown.reassigned_passengers} / {shown.total_affected_passengers}</strong>
+                    <small>passengers reassigned</small>
+                  </span>
+                  <span>
+                    <strong>{chosen?.match_score ?? 92}%</strong>
+                    <small>new match score</small>
+                  </span>
+                </div>
+                <Button onClick={close}>View Updated Trip</Button>
+              </div>
+            );
+          })()
+        ) : (
           <>
             <div className="disruption-label">
-              <span>
-                <Icon name="route" />
-              </span>
-              <div>
-                <small>TRIP DISRUPTION</small>
-                <strong>Your driver cancelled</strong>
-              </div>
+              <span><Icon name="route" /></span>
+              <div><small>TRIP DISRUPTION</small><strong>Your driver cancelled</strong></div>
             </div>
             <h2>We’re rebalancing your commute.</h2>
             <p className="modal-sub">
-              CommuteX found two active trips with available capacity along your
-              route.
+              CommuteX found {pendingEvent.candidates.length} active trip{pendingEvent.candidates.length === 1 ? "" : "s"} with available capacity along your route.
             </p>
             <div className="rebalance-flow">
-              {[
-                "Cancelled trip",
-                "Recalculate",
-                "Find capacity",
-                "Reassign",
-              ].map((x, i) => (
-                <div
-                  className={i === 0 ? "warning" : i < 3 ? "active" : ""}
-                  key={x}
-                >
+              {["Cancelled trip", "Recalculate", "Find capacity", "Reassign"].map((x, i) => (
+                <div className={i === 0 ? "warning" : i < 3 ? "active" : ""} key={x}>
                   <span>{i === 0 ? "!" : i + 1}</span>
                   <small>{x}</small>
                   {i < 3 && <Icon name="arrow" size={15} />}
@@ -1323,175 +1295,314 @@ function RebalanceModal({ close }: { close: () => void }) {
               ))}
             </div>
             <div className="alternate-list">
-              <article>
-                <div className="avatar green">NK</div>
-                <div>
-                  <strong>Neha’s Car</strong>
-                  <span>08:05 AM · 2 seats</span>
-                </div>
-                <MatchRing value={92} small />
-                <span className="detour">
-                  1.0 km<small>detour</small>
-                </span>
-                <Button onClick={() => setAccepted(true)}>Accept</Button>
-              </article>
-              <article>
-                <div className="avatar blue">AM</div>
-                <div>
-                  <strong>Arjun’s Car</strong>
-                  <span>08:15 AM · 1 seat</span>
-                </div>
-                <MatchRing value={87} small />
-                <span className="detour">
-                  1.6 km<small>detour</small>
-                </span>
-                <Button variant="secondary" onClick={() => setAccepted(true)}>
-                  Accept
-                </Button>
-              </article>
+              {pendingEvent.candidates.map((cand, idx) => (
+                <article key={cand.trip_id}>
+                  <div className={`avatar ${cand.avatar_tone}`}>{cand.driver_initials}</div>
+                  <div>
+                    <strong>{cand.driver_name.split(" ")[0]}’s Car</strong>
+                    <span>{cand.departure_label} · {cand.available_seats} seat{cand.available_seats === 1 ? "" : "s"}</span>
+                  </div>
+                  <MatchRing value={cand.match_score} small />
+                  <span className="detour">{cand.detour_km} km<small>detour</small></span>
+                  <Button
+                    variant={idx === 0 ? "primary" : "secondary"}
+                    disabled={acceptingId === cand.trip_id}
+                    onClick={() => void handleSelect(cand.trip_id)}
+                  >
+                    {acceptingId === cand.trip_id ? "Assigning..." : "Accept"}
+                  </Button>
+                </article>
+              ))}
             </div>
             <p className="safe-note">
-              <Icon name="shield" size={17} /> Your original payment and
-              preferences will transfer automatically.
+              <Icon name="shield" size={17} /> Your original payment and preferences will transfer automatically.
             </p>
           </>
-        ) : (
-          <div className="success-state">
-            <span className="success-icon">
-              <Icon name="shield" size={34} />
-            </span>
-            <p className="eyebrow">TRIP SUCCESSFULLY REBALANCED</p>
-            <h2>You’re riding with Neha.</h2>
-            <p>
-              Your new trip departs at 08:05 AM with only a 1.0 km detour.
-            </p>
-            <div>
-              <span>
-                <strong>2 / 3</strong>
-                <small>passengers reassigned</small>
-              </span>
-              <span>
-                <strong>92%</strong>
-                <small>new match score</small>
-              </span>
-            </div>
-            <Button onClick={close}>View Updated Trip</Button>
-          </div>
         )}
       </section>
     </div>
   );
 }
 
-function Profile({ onSignOut }: { onSignOut: () => void }) {
+function Profile({
+  user,
+  onUpdate,
+  onSignOut,
+}: {
+  user: UserOut;
+  onUpdate: (payload: { full_name: string; home_area: string; campus_name: string }) => Promise<void>;
+  onSignOut: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [fullName, setFullName] = useState(user.full_name);
+  const [homeArea, setHomeArea] = useState(user.home_area);
+  const [campusName, setCampusName] = useState(user.campus_name);
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onUpdate({ full_name: fullName, home_area: homeArea, campus_name: campusName });
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <main className="page profile-page">
       <div className="empty-state">
-        <span>
-          <Icon name="user" size={32} />
-        </span>
-        <h1>Aditya Sharma</h1>
-        <p>Verified RBU student · Palampur</p>
-        <div
-          style={{
-            display: "flex",
-            gap: "10px",
-            justifyContent: "center",
-            flexWrap: "wrap",
-          }}
-        >
-          <Button>Manage Profile</Button>
-          <Button variant="secondary" onClick={onSignOut}>
-            Sign Out
-          </Button>
-        </div>
+        <span><Icon name="user" size={32} /></span>
+        <h1>{user.full_name}</h1>
+        <p>Verified {user.campus_name.replace(" Campus", "")} student · {user.home_area}</p>
+
+        {editing ? (
+          <form onSubmit={handleSave} style={{ display: "grid", gap: "10px", maxWidth: "320px", margin: "16px auto 0", textAlign: "left" }}>
+            <label style={{ fontSize: "12px" }}>
+              FULL NAME
+              <input
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                style={{ width: "100%", padding: "8px", border: "1px solid #d4ddd7", borderRadius: "8px", marginTop: "4px" }}
+              />
+            </label>
+            <label style={{ fontSize: "12px" }}>
+              HOME AREA
+              <input
+                value={homeArea}
+                onChange={(e) => setHomeArea(e.target.value)}
+                style={{ width: "100%", padding: "8px", border: "1px solid #d4ddd7", borderRadius: "8px", marginTop: "4px" }}
+              />
+            </label>
+            <label style={{ fontSize: "12px" }}>
+              CAMPUS
+              <input
+                value={campusName}
+                onChange={(e) => setCampusName(e.target.value)}
+                style={{ width: "100%", padding: "8px", border: "1px solid #d4ddd7", borderRadius: "8px", marginTop: "4px" }}
+              />
+            </label>
+            <div style={{ display: "flex", gap: "8px", justifyContent: "center", marginTop: "6px" }}>
+              <Button type="submit" disabled={saving}>{saving ? "Saving..." : "Save Profile"}</Button>
+              <Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>
+            </div>
+          </form>
+        ) : (
+          <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}>
+            <Button onClick={() => setEditing(true)}>Manage Profile</Button>
+            <Button variant="secondary" onClick={onSignOut}>Sign Out</Button>
+          </div>
+        )}
       </div>
     </main>
   );
 }
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [user, setUser] = useState<UserOut | null>(null);
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredToken()));
   const [active, setActive] = useState("home");
   const [offerOpen, setOfferOpen] = useState(false);
   const [rebalanceOpen, setRebalanceOpen] = useState(false);
   const [toast, setToast] = useState("");
-  const [offeredRides, setOfferedRides] = useState<OfferedRide[]>(
-    INITIAL_OFFERED_RIDES
-  );
-  const [rideRequests, setRideRequests] = useState<RideRequest[]>(
-    INITIAL_RIDE_REQUESTS
-  );
-  const [requestedDrivers, setRequestedDrivers] = useState<string[]>([]);
 
-  const pendingRequestsCount = rideRequests.filter(
-    (req) => req.status === "pending"
-  ).length;
+  const [dashboard, setDashboard] = useState<HomeDashboardOut | null>(null);
+  const [matches, setMatches] = useState<MatchCardOut[]>([]);
+  const [trips, setTrips] = useState<TripsListResponse | null>(null);
+  const [rebalanceEvents, setRebalanceEvents] = useState<RebalanceEventOut[]>([]);
+  const [impact, setImpact] = useState<ImpactSummaryOut | null>(null);
+  const [community, setCommunity] = useState<CommunityImpactOut | null>(null);
 
-  const navigate = (id: string) => {
-    if (id === "offer") setOfferOpen(true);
-    else setActive(id);
-  };
+  const [offeredRides, setOfferedRides] = useState<OfferedRide[]>(INITIAL_OFFERED_RIDES);
+  const [rideRequests, setRideRequests] = useState<RideRequest[]>(INITIAL_RIDE_REQUESTS);
+  const [pausedRideIds, setPausedRideIds] = useState<Set<string>>(new Set());
+
+  const [searchOrigin, setSearchOrigin] = useState("Palampur");
+  const [searchDest, setSearchDest] = useState("RBU Campus");
+  const [searchTime, setSearchTime] = useState("08:00");
+  const [acOnly, setAcOnly] = useState(false);
+  const [maxDetour, setMaxDetour] = useState(5.0);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [requestingTripId, setRequestingTripId] = useState<string | null>(null);
+  const [requestedTripIds, setRequestedTripIds] = useState<Set<string>>(new Set());
 
   const notify = (text: string) => {
     setToast(text);
     window.setTimeout(() => setToast(""), 3200);
   };
 
-  const handleAcceptRequest = (requestId: string) => {
-    const target = rideRequests.find((r) => r.id === requestId);
-    if (!target) return;
-    const ride = offeredRides.find((r) => r.id === target.rideId);
-    if (!ride) return;
+  const refreshMatches = useCallback(
+    async (
+      originVal = searchOrigin,
+      destVal = searchDest,
+      timeVal = searchTime,
+      detourVal = maxDetour,
+      acVal = acOnly
+    ) => {
+      setSearchLoading(true);
+      try {
+        const today = new Date().toISOString().slice(0, 10);
+        const departureAt = new Date(`${today}T${timeVal}:00`).toISOString();
+        const data = await api.searchMatches({
+          origin: originVal,
+          destination: destVal,
+          departureAt,
+          maxDetourKm: detourVal,
+          acOnly: acVal,
+        });
+        setMatches(data);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Could not load matches");
+      } finally {
+        setSearchLoading(false);
+      }
+    },
+    [searchOrigin, searchDest, searchTime, maxDetour, acOnly]
+  );
 
-    if (ride.paused) {
-      notify("Reopen bookings on this ride before accepting passengers");
+  const hydrateWorkspace = useCallback(
+    async (loggedInUser: UserOut) => {
+      const origin = loggedInUser.commute_preference?.default_origin ?? loggedInUser.home_area;
+      const dest = loggedInUser.commute_preference?.default_destination ?? loggedInUser.campus_name;
+      setSearchOrigin(origin);
+      setSearchDest(dest);
+
+      const [dashRes, matchesRes, tripsRes, incRes, rebRes, impRes, commRes] =
+        await Promise.allSettled([
+          api.getHomeDashboard(),
+          api.searchMatches({ origin, destination: dest, maxDetourKm: 5.0 }),
+          api.getMyTrips(),
+          api.getIncomingRequests(),
+          api.getRebalanceEvents(),
+          api.getImpactSummary(8),
+          api.getCommunityImpact(),
+        ]);
+
+      if (dashRes.status === "fulfilled") setDashboard(dashRes.value);
+      if (matchesRes.status === "fulfilled") setMatches(matchesRes.value);
+      if (tripsRes.status === "fulfilled") setTrips(tripsRes.value);
+      if (incRes.status === "fulfilled" && incRes.value.offered_rides.length > 0) {
+        const mapped = mapIncomingToUi(incRes.value, pausedRideIds);
+        setOfferedRides(mapped.rides);
+        setRideRequests(mapped.requests);
+      }
+      if (rebRes.status === "fulfilled") setRebalanceEvents(rebRes.value);
+      if (impRes.status === "fulfilled") setImpact(impRes.value);
+      if (commRes.status === "fulfilled") setCommunity(commRes.value);
+    },
+    [pausedRideIds]
+  );
+
+  useEffect(() => {
+    const existingToken = getStoredToken();
+    if (!existingToken) {
+      setAuthChecking(false);
       return;
     }
+    api
+      .getMe()
+      .then(async (u) => {
+        setUser(u);
+        await hydrateWorkspace(u);
+      })
+      .catch(() => {
+        void logoutSession();
+      })
+      .finally(() => setAuthChecking(false));
+  }, [hydrateWorkspace]);
 
-    const filled = getFilledSeats(ride.id, rideRequests);
-    const remainingAfter = ride.totalSeats - filled - target.seatsRequested;
-    if (remainingAfter < 0) {
-      notify("No seats left on this ride");
-      return;
-    }
-
-    setRideRequests((prev) =>
-      prev.map((r) =>
-        r.id === requestId ? { ...r, status: "accepted" } : r
-      )
-    );
+  const handleAuthenticate = async (method: "google" | "phone") => {
+    const syncedUser = await api.syncSession();
+    setUser(syncedUser);
+    await hydrateWorkspace(syncedUser);
     notify(
-      `Accepted ${target.requesterName} · ${remainingAfter} ${
-        remainingAfter === 1 ? "seat" : "seats"
-      } left`
+      method === "google"
+        ? `Signed in as ${syncedUser.full_name}`
+        : `Signed in via Phone (${syncedUser.full_name})`
     );
   };
 
-  const handleRejectRequest = (requestId: string) => {
-    const target = rideRequests.find((r) => r.id === requestId);
-    if (!target) return;
+  const handleSignOut = async () => {
+    await logoutSession();
+    setUser(null);
+    setDashboard(null);
+    setTrips(null);
+    setMatches([]);
+    setRebalanceEvents([]);
+  };
 
-    setRideRequests((prev) =>
-      prev.map((r) =>
-        r.id === requestId ? { ...r, status: "rejected" } : r
-      )
-    );
-    notify(
-      target.status === "accepted"
-        ? `Removed ${target.requesterName} from this ride`
-        : `Declined ${target.requesterName}'s request`
-    );
+  const handleRequestRide = async (match: MatchCardOut) => {
+    setRequestingTripId(match.trip_id);
+    try {
+      await api.requestRide({
+        trip_id: match.trip_id,
+        pickup_name: searchOrigin,
+        dropoff_name: searchDest,
+      });
+      setRequestedTripIds((prev) => new Set(prev).add(match.trip_id));
+      notify(`Ride request sent to ${match.driver.full_name}`);
+      const updatedTrips = await api.getMyTrips();
+      setTrips(updatedTrips);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not send ride request");
+    } finally {
+      setRequestingTripId(null);
+    }
+  };
+
+  const handlePublishTrip = async (payload: Parameters<typeof api.createTrip>[0]) => {
+    await api.createTrip(payload);
+    setOfferOpen(false);
+    notify("Trip published — matching students now");
+    if (user) {
+      await hydrateWorkspace(user);
+    }
+  };
+
+  const handleAcceptRequest = async (requestId: string) => {
+    const target = rideRequests.find((r) => r.id === requestId);
+    try {
+      await api.acceptRideRequest(requestId);
+      setRideRequests((prev) =>
+        prev.map((r) => (r.id === requestId ? { ...r, status: "accepted" } : r))
+      );
+      notify(`Accepted ${target?.requesterName ?? "student"}`);
+      if (user) {
+        const [tripsRes, incRes] = await Promise.allSettled([
+          api.getMyTrips(),
+          api.getIncomingRequests(),
+        ]);
+        if (tripsRes.status === "fulfilled") setTrips(tripsRes.value);
+        if (incRes.status === "fulfilled" && incRes.value.offered_rides.length > 0) {
+          const mapped = mapIncomingToUi(incRes.value, pausedRideIds);
+          setOfferedRides(mapped.rides);
+          setRideRequests(mapped.requests);
+        }
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not accept request");
+    }
+  };
+
+  const handleRejectRequest = async (requestId: string) => {
+    const target = rideRequests.find((r) => r.id === requestId);
+    try {
+      await api.declineRideRequest(requestId);
+      setRideRequests((prev) =>
+        prev.map((r) => (r.id === requestId ? { ...r, status: "rejected" } : r))
+      );
+      notify(`Declined ${target?.requesterName ?? "student"}'s request`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not decline request");
+    }
   };
 
   const handleResetRequestStatus = (requestId: string) => {
     const target = rideRequests.find((r) => r.id === requestId);
     if (!target) return;
-
     setRideRequests((prev) =>
-      prev.map((r) =>
-        r.id === requestId ? { ...r, status: "pending" } : r
-      )
+      prev.map((r) => (r.id === requestId ? { ...r, status: "pending" } : r))
     );
     notify(`Moved ${target.requesterName}'s request back to pending`);
   };
@@ -1499,7 +1610,12 @@ export default function App() {
   const handleToggleRidePaused = (rideId: string) => {
     const target = offeredRides.find((r) => r.id === rideId);
     if (!target) return;
-
+    setPausedRideIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(rideId)) next.delete(rideId);
+      else next.add(rideId);
+      return next;
+    });
     setOfferedRides((prev) =>
       prev.map((r) => (r.id === rideId ? { ...r, paused: !r.paused } : r))
     );
@@ -1510,38 +1626,73 @@ export default function App() {
     );
   };
 
-  const handlePublishRide = (rideInput: Omit<OfferedRide, "id" | "paused">) => {
-    const newRide: OfferedRide = {
-      ...rideInput,
-      id: `ride-${Date.now()}`,
-      paused: false,
-    };
-    setOfferedRides((prev) => [newRide, ...prev]);
-    setOfferOpen(false);
-    notify("Trip published — ready for student requests");
+  const handleCancelTrip = async (tripId: string) => {
+    try {
+      const events = await api.cancelTrip(tripId);
+      notify(
+        events.length > 0
+          ? `Trip cancelled — ${events.length} passenger(s) queued for rebalancing`
+          : "Trip cancelled"
+      );
+      if (user) await hydrateWorkspace(user);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to cancel trip");
+    }
   };
 
-  const handleRequestDriver = (driverName: string) => {
-    setRequestedDrivers((prev) =>
-      prev.includes(driverName) ? prev : [...prev, driverName]
-    );
-    notify(`Ride request sent to ${driverName}`);
+  const handleCompleteTrip = async (tripId: string) => {
+    try {
+      await api.completeTrip(tripId);
+      notify("Trip marked completed — impact updated");
+      if (user) await hydrateWorkspace(user);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to complete trip");
+    }
   };
 
-  if (!isAuthenticated) {
+  const handleAcceptRebalance = async (eventId: string, selectedTripId: string) => {
+    await api.acceptRebalanceEvent(eventId, selectedTripId);
+    notify("Reassigned to alternate ride");
+    if (user) {
+      await hydrateWorkspace(user);
+    }
+  };
+
+  const handleUpdateProfile = async (payload: {
+    full_name: string;
+    home_area: string;
+    campus_name: string;
+  }) => {
+    const updated = await api.updateProfile(payload);
+    setUser(updated);
+    notify("Profile updated");
+  };
+
+  const navigate = (id: string) => {
+    if (id === "offer") setOfferOpen(true);
+    else setActive(id);
+  };
+
+  if (authChecking) {
     return (
-      <AuthScreen
-        onAuthenticate={(method) => {
-          setIsAuthenticated(true);
-          notify(
-            method === "google"
-              ? "Signed in with Google (Preview)"
-              : "Signed in with Phone Number (Preview)"
-          );
-        }}
-      />
+      <div className="app-shell">
+        <main className="page profile-page">
+          <div className="empty-state">
+            <p>Connecting to CommuteX...</p>
+          </div>
+        </main>
+      </div>
     );
   }
+
+  if (!user) {
+    return <AuthScreen onAuthenticate={handleAuthenticate} />;
+  }
+
+  const pendingRequestsCount = rideRequests.filter((r) => r.status === "pending").length;
+  const hasUnread =
+    (dashboard?.unread_notifications ?? 0) > 0 ||
+    rebalanceEvents.some((e) => e.status === "pending");
 
   return (
     <div className="app-shell">
@@ -1549,30 +1700,48 @@ export default function App() {
         active={active}
         setActive={navigate}
         showRebalance={() => setRebalanceOpen(true)}
+        user={user}
+        hasUnread={hasUnread}
         pendingCount={pendingRequestsCount}
       />
       {active === "home" && (
         <Home
           setActive={setActive}
           openOffer={() => setOfferOpen(true)}
+          dashboard={dashboard}
+          user={user}
           offeredRides={offeredRides}
           rideRequests={rideRequests}
-          onAcceptRequest={handleAcceptRequest}
-          onRejectRequest={handleRejectRequest}
+          onAcceptRequest={(id) => void handleAcceptRequest(id)}
+          onRejectRequest={(id) => void handleRejectRequest(id)}
         />
       )}
       {active === "find" && (
         <FindRide
-          requestedDrivers={requestedDrivers}
-          onRequestDriver={handleRequestDriver}
+          matches={matches}
+          origin={searchOrigin}
+          setOrigin={setSearchOrigin}
+          destination={searchDest}
+          setDestination={setSearchDest}
+          departureTime={searchTime}
+          setDepartureTime={setSearchTime}
+          acOnly={acOnly}
+          setAcOnly={setAcOnly}
+          maxDetour={maxDetour}
+          setMaxDetour={setMaxDetour}
+          onSearch={() => void refreshMatches()}
+          onRequestRide={(m) => void handleRequestRide(m)}
+          requestingTripId={requestingTripId}
+          requestedTripIds={requestedTripIds}
+          loading={searchLoading}
         />
       )}
       {active === "requests" && (
         <RideRequestsPage
           offeredRides={offeredRides}
           requests={rideRequests}
-          onAccept={handleAcceptRequest}
-          onReject={handleRejectRequest}
+          onAccept={(id) => void handleAcceptRequest(id)}
+          onReject={(id) => void handleRejectRequest(id)}
           onResetStatus={handleResetRequestStatus}
           onToggleRidePaused={handleToggleRidePaused}
           onOpenOffer={() => setOfferOpen(true)}
@@ -1580,30 +1749,37 @@ export default function App() {
       )}
       {active === "trips" && (
         <Trips
-          offeredRides={offeredRides}
-          rideRequests={rideRequests}
+          trips={trips}
+          openOffer={() => setOfferOpen(true)}
           onManageRequests={() => setActive("requests")}
-          onOpenOffer={() => setOfferOpen(true)}
+          onCancelTrip={(id) => void handleCancelTrip(id)}
+          onCompleteTrip={(id) => void handleCompleteTrip(id)}
         />
       )}
-      {active === "impact" && <Impact />}
+      {active === "impact" && <Impact impact={impact} community={community} />}
       {active === "profile" && (
-        <Profile onSignOut={() => setIsAuthenticated(false)} />
+        <Profile
+          user={user}
+          onUpdate={handleUpdateProfile}
+          onSignOut={() => void handleSignOut()}
+        />
       )}
       {offerOpen && (
         <OfferDrawer
           close={() => setOfferOpen(false)}
-          publish={handlePublishRide}
+          onPublish={handlePublishTrip}
         />
       )}
       {rebalanceOpen && (
-        <RebalanceModal close={() => setRebalanceOpen(false)} />
+        <RebalanceModal
+          close={() => setRebalanceOpen(false)}
+          events={rebalanceEvents}
+          onAccept={handleAcceptRebalance}
+        />
       )}
       {toast && (
         <div className="toast">
-          <span>
-            <Icon name="shield" size={18} />
-          </span>
+          <span><Icon name="shield" size={18} /></span>
           <div>
             <strong>{toast}</strong>
             <small>We’ll notify you when there’s an update.</small>
