@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import AuthScreen from "./components/AuthScreen";
 
 type IconName =
   | "home"
@@ -295,11 +296,12 @@ function RebalanceModal({ close }: { close: () => void }) {
   </section></div>;
 }
 
-function Profile() {
-  return <main className="page profile-page"><div className="empty-state"><span><Icon name="user" size={32}/></span><h1>Aditya Sharma</h1><p>Verified RBU student · Palampur</p><Button>Manage Profile</Button></div></main>;
+function Profile({ onSignOut }: { onSignOut: () => void }) {
+  return <main className="page profile-page"><div className="empty-state"><span><Icon name="user" size={32}/></span><h1>Aditya Sharma</h1><p>Verified RBU student · Palampur</p><div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}><Button>Manage Profile</Button><Button variant="secondary" onClick={onSignOut}>Sign Out</Button></div></div></main>;
 }
 
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [active, setActive] = useState("home");
   const [offerOpen, setOfferOpen] = useState(false);
   const [rebalanceOpen, setRebalanceOpen] = useState(false);
@@ -314,13 +316,28 @@ export default function App() {
     window.setTimeout(() => setToast(""), 3200);
   };
 
+  if (!isAuthenticated) {
+    return (
+      <AuthScreen
+        onAuthenticate={(method) => {
+          setIsAuthenticated(true);
+          notify(
+            method === "google"
+              ? "Signed in with Google (Preview)"
+              : "Signed in with Phone Number (Preview)"
+          );
+        }}
+      />
+    );
+  }
+
   return <div className="app-shell">
     <Header active={active} setActive={navigate} showRebalance={() => setRebalanceOpen(true)}/>
     {active === "home" && <Home setActive={setActive} openOffer={() => setOfferOpen(true)}/>}
     {active === "find" && <FindRide showToast={() => notify("Ride request sent to Aman")}/>}
     {active === "trips" && <Trips/>}
     {active === "impact" && <Impact/>}
-    {active === "profile" && <Profile/>}
+    {active === "profile" && <Profile onSignOut={() => setIsAuthenticated(false)}/>}
     {offerOpen && <OfferDrawer close={() => setOfferOpen(false)} publish={() => {setOfferOpen(false); notify("Trip published — matching students now");}}/>}
     {rebalanceOpen && <RebalanceModal close={() => setRebalanceOpen(false)}/>}
     {toast && <div className="toast"><span><Icon name="shield" size={18}/></span><div><strong>{toast}</strong><small>We’ll notify you when there’s an update.</small></div></div>}
