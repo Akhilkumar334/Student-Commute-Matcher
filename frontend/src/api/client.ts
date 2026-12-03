@@ -1,4 +1,4 @@
-import { getFreshAuthToken } from "../lib/firebase";
+import { getFreshAuthToken, stripOuterQuotes } from "../lib/firebase";
 import type {
   CommunityImpactOut,
   DriverProfileOut,
@@ -14,7 +14,9 @@ import type {
   UserOut,
 } from "../types/api";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "/api/v1").replace(/\/$/, "");
+const API_BASE = (
+  stripOuterQuotes(import.meta.env.VITE_API_BASE_URL) || "/api/v1"
+).replace(/\/$/, "");
 export const API_ORIGIN = API_BASE.replace(/\/api\/v1$/, "");
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {

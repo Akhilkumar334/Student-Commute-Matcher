@@ -248,3 +248,39 @@ async def test_feedback_ten_negative_reports_and_admin_suspension(
         },
     )
     assert blocked_trip.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_admin_endpoints_restricted_to_selected_env_ids(
+    client: AsyncClient,
+) -> None:
+    from app.core.config import get_settings
+
+    # Regular user cannot access admin endpoints
+    regular_headers = {"Authorization": "Bearer dev:google:regular.student@rbu.ac.in"}
+    regular_session = await client.post("/api/v1/auth/session", headers=regular_headers, json={})
+    assert regular_session.status_code == 200
+    assert regular_session.json()["role"] == "user"
+
+    denied = await client.get("/api/v1/admin/users", headers=regular_headers)
+    assert denied.status_code == 403
+
+    # When ADMIN_EMAILS / ADMIN_IDS is configured, only the selected Google ID gets admin access
+    settings = get_settings()
+    settings.ADMIN_EMAILS = ["selected.admin@gmail.com"]
+
+    selected_headers = {"Authorization": "Bearer dev:google:selected.admin@gmail.com"}
+    selected_session = await client.post("/api/v1/auth/session", headers=selected_headers, json={})
+    assert selected_session.status_code == 200
+    assert selected_session.json()["role"] == "admin"
+
+    allowed = await client.get("/api/v1/admin/users", headers=selected_headers)
+    assert allowed.status_code == 200
+
+    # Other users (even seeded demo admin) are denied when allowlist excludes them
+    non_listed_me = await client.get("/api/v1/auth/me", headers=ADMIN_HEADERS)
+    assert non_listed_me.status_code == 200
+    assert non_listed_me.json()["role"] == "user"
+
+    non_listed_admin = await client.get("/api/v1/admin/users", headers=ADMIN_HEADERS)
+    assert non_listed_admin.status_code == 403

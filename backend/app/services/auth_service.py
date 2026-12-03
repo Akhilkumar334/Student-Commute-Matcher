@@ -8,11 +8,46 @@ from typing import Any
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core.config import get_settings
 from app.core.firebase import FirebaseIdentity, verify_firebase_token
 from app.core.store import StoreProtocol, get_store, utc_now_iso
 from app.schemas.user import AuthSessionRequest
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def get_configured_admin_identifiers() -> set[str]:
+    """Return normalized admin IDs/emails configured via ADMIN_IDS or ADMIN_EMAILS."""
+    settings = get_settings()
+    return {
+        item.strip().lower()
+        for item in (*settings.ADMIN_IDS, *settings.ADMIN_EMAILS)
+        if item and item.strip()
+    }
+
+
+def is_admin_user(user: dict[str, Any]) -> bool:
+    """Return True if the user matches configured admin IDs/emails (or fallback admin role)."""
+    configured = get_configured_admin_identifiers()
+    if configured:
+        candidates = (
+            user.get("id"),
+            user.get("firebase_uid"),
+            user.get("email"),
+        )
+        return any(
+            isinstance(val, str) and val.strip().lower() in configured
+            for val in candidates
+        )
+    return user.get("role") == "admin"
+
+
+def apply_effective_role(user: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of the user dict with effective admin/user role applied."""
+    effective_role = "admin" if is_admin_user(user) else "user"
+    if user.get("role") == effective_role:
+        return user
+    return {**user, "role": effective_role}
 
 
 def compute_initials(full_name: str) -> str:
@@ -114,7 +149,10 @@ async def get_or_create_user_from_identity(
             "vehicles": [],
             "created_at": utc_now_iso(),
         }
-        return await store.set_doc("users", user_id, user_doc)
+        if is_admin_user(user_doc):
+            user_doc["role"] = "admin"
+        created = await store.set_doc("users", user_id, user_doc)
+        return apply_effective_role(created)
 
     updates: dict[str, Any] = {}
     if not user.get("firebase_uid"):
@@ -134,10 +172,16 @@ async def get_or_create_user_from_identity(
         )
     if "vehicles" not in user:
         updates["vehicles"] = []
+    if get_configured_admin_identifiers():
+        candidate_user = {**user, **updates}
+        effective_role = "admin" if is_admin_user(candidate_user) else "user"
+        if user.get("role") != effective_role:
+            updates["role"] = effective_role
 
     if updates:
-        return await store.update_doc("users", user["id"], updates)
-    return user
+        updated = await store.update_doc("users", user["id"], updates)
+        return apply_effective_role(updated)
+    return apply_effective_role(user)
 
 
 async def get_current_user(
@@ -151,4 +195,17 @@ async def get_current_user(
             detail="Missing authentication token",
         )
     identity = await verify_firebase_token(credentials.credentials)
-    return await get_or_create_user_from_identity(store, identity)
+    user = await get_or_create_user_from_identity(store, identity)
+    return apply_effective_role(user)
+
+
+async def require_admin(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """FastAPI dependency restricting admin endpoints to authorized admin accounts."""
+    if not is_admin_user(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access is restricted to authorized accounts.",
+        )
+    return current_user

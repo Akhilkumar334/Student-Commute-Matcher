@@ -10,7 +10,7 @@ from app.api.v1.feedback import list_driver_feedback_items
 from app.core.store import StoreProtocol, get_store, parse_dt
 from app.schemas.feedback import FeedbackOut
 from app.schemas.user import AdminModerationAction, AdminVerificationDecision, UserOut
-from app.services.auth_service import get_current_user
+from app.services.auth_service import require_admin
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -25,7 +25,7 @@ async def _get_target_user(store: StoreProtocol, user_id: str) -> dict[str, Any]
 @router.get("/users", response_model=list[UserOut])
 async def admin_list_users(
     filter_by: str = Query("all", pattern="^(all|pending|flagged|verified|suspended)$"),
-    _current_user: dict[str, Any] = Depends(get_current_user),
+    _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> list[dict[str, Any]]:
     """List users for admin verification and moderation review."""
@@ -52,7 +52,7 @@ async def admin_list_users(
 async def admin_verify_student(
     user_id: str,
     payload: AdminVerificationDecision,
-    _current_user: dict[str, Any] = Depends(get_current_user),
+    _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
     """Approve or reject a user's college student ID verification."""
@@ -72,7 +72,7 @@ async def admin_verify_student(
 async def admin_verify_driver(
     user_id: str,
     payload: AdminVerificationDecision,
-    _current_user: dict[str, Any] = Depends(get_current_user),
+    _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
     """Approve or reject a user's driving licence and vehicle verification."""
@@ -89,7 +89,7 @@ async def admin_verify_driver(
 @router.get("/users/{user_id}/feedback", response_model=list[FeedbackOut])
 async def admin_get_user_feedback(
     user_id: str,
-    _current_user: dict[str, Any] = Depends(get_current_user),
+    _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> list[FeedbackOut]:
     """Review all feedback and negative reports for a driver."""
@@ -100,7 +100,7 @@ async def admin_get_user_feedback(
 async def admin_moderate_driver(
     user_id: str,
     payload: AdminModerationAction,
-    _current_user: dict[str, Any] = Depends(get_current_user),
+    _admin_user: dict[str, Any] = Depends(require_admin),
     store: StoreProtocol = Depends(get_store),
 ) -> dict[str, Any]:
     """Suspend, permanently ban, or reinstate a driver account."""
