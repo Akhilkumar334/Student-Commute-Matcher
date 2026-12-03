@@ -1,6 +1,8 @@
 import { getFreshAuthToken } from "../lib/firebase";
 import type {
   CommunityImpactOut,
+  DriverProfileOut,
+  FeedbackOut,
   HomeDashboardOut,
   ImpactSummaryOut,
   IncomingRequestsResponse,
@@ -13,11 +15,12 @@ import type {
 } from "../types/api";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "/api/v1").replace(/\/$/, "");
+export const API_ORIGIN = API_BASE.replace(/\/api\/v1$/, "");
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await getFreshAuthToken();
   const headers = new Headers(init.headers);
-  if (!headers.has("Content-Type") && init.body) {
+  if (!headers.has("Content-Type") && init.body && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
   if (token) {
@@ -54,10 +57,74 @@ export const api = {
 
   getMe: () => apiFetch<UserOut>("/auth/me"),
 
-  updateProfile: (payload: { full_name?: string; campus_name?: string; home_area?: string }) =>
+  updateProfile: (payload: {
+    full_name?: string;
+    email?: string;
+    phone?: string;
+    campus_name?: string;
+    home_area?: string;
+    department?: string;
+    academic_year?: string;
+    bio?: string;
+  }) =>
     apiFetch<UserOut>("/users/me", {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+
+  submitStudentVerification: (formData: FormData) =>
+    apiFetch<UserOut>("/users/me/student-verification", {
+      method: "POST",
+      body: formData,
+    }),
+
+  submitDriverVerification: (formData: FormData) =>
+    apiFetch<UserOut>("/users/me/driver-verification", {
+      method: "POST",
+      body: formData,
+    }),
+
+  getDriverProfile: (driverId: string) =>
+    apiFetch<DriverProfileOut>(`/users/${driverId}/driver-profile`),
+
+  submitFeedback: (payload: {
+    trip_id: string;
+    rating: number;
+    comment: string;
+    is_negative_report: boolean;
+    report_reason?: string;
+  }) =>
+    apiFetch<FeedbackOut>("/feedback", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  adminListUsers: (filterBy: "all" | "pending" | "flagged" | "verified" | "suspended" = "all") =>
+    apiFetch<UserOut[]>(`/admin/users?filter_by=${filterBy}`),
+
+  adminVerifyStudent: (userId: string, decision: "verified" | "rejected", reason?: string) =>
+    apiFetch<UserOut>(`/admin/users/${userId}/verify-student`, {
+      method: "POST",
+      body: JSON.stringify({ decision, reason }),
+    }),
+
+  adminVerifyDriver: (userId: string, decision: "verified" | "rejected", reason?: string) =>
+    apiFetch<UserOut>(`/admin/users/${userId}/verify-driver`, {
+      method: "POST",
+      body: JSON.stringify({ decision, reason }),
+    }),
+
+  adminGetUserFeedback: (userId: string) =>
+    apiFetch<FeedbackOut[]>(`/admin/users/${userId}/feedback`),
+
+  adminModerateDriver: (
+    userId: string,
+    action: "suspend" | "ban" | "reinstate",
+    reason?: string
+  ) =>
+    apiFetch<UserOut>(`/admin/users/${userId}/moderation`, {
+      method: "POST",
+      body: JSON.stringify({ action, reason }),
     }),
 
   getHomeDashboard: () => apiFetch<HomeDashboardOut>("/dashboard/home"),
