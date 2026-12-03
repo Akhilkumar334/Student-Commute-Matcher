@@ -1,7 +1,14 @@
 import { useState } from "react";
+import type { ConfirmationResult } from "firebase/auth";
+import {
+  authenticateWithGoogle,
+  isFirebaseConfigured,
+  startPhoneOtp,
+  verifyPhoneOtp,
+} from "../lib/firebase";
 
 interface AuthScreenProps {
-  onAuthenticate: (method: "google" | "phone", identifier?: string) => void;
+  onAuthenticate: (method: "google" | "phone", identifier?: string) => Promise<void> | void;
 }
 
 function GoogleMark() {
@@ -310,22 +317,75 @@ function DynamicCommuteScene() {
 
 export default function AuthScreen({ onAuthenticate }: AuthScreenProps) {
   const [phoneStep, setPhoneStep] = useState(false);
+  const [otpStep, setOtpStep] = useState(false);
   const [phoneInput, setPhoneInput] = useState("");
+  const [otpInput, setOtpInput] = useState("");
+  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const [phoneError, setPhoneError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const handlePhoneSubmit = (e: React.FormEvent) => {
+  const handleGoogleSignIn = async () => {
+    setPhoneError("");
+    setLoading(true);
+    try {
+      await authenticateWithGoogle();
+      await onAuthenticate("google");
+    } catch (err) {
+      setPhoneError(err instanceof Error ? err.message : "Google sign-in failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePhoneSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const digits = phoneInput.replace(/\D/g, "");
     if (digits.length < 10) {
-      setPhoneError("Enter a valid 10-digit mobile number to preview.");
+      setPhoneError("Enter a valid 10-digit mobile number.");
+      return;
+    }
+    const e164 = digits.startsWith("91") && digits.length === 12 ? `+${digits}` : `+91${digits.slice(-10)}`;
+    setPhoneError("");
+    setLoading(true);
+    try {
+      const res = await startPhoneOtp(e164, "recaptcha-container");
+      if (res.isDevMode) {
+        await verifyPhoneOtp(e164, "123456", null);
+        await onAuthenticate("phone", e164);
+      } else {
+        setConfirmation(res.confirmation);
+        setOtpStep(true);
+      }
+    } catch (err) {
+      setPhoneError(err instanceof Error ? err.message : "Could not send verification code.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOtpVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = phoneInput.replace(/\D/g, "");
+    const e164 = digits.startsWith("91") && digits.length === 12 ? `+${digits}` : `+91${digits.slice(-10)}`;
+    if (otpInput.trim().length < 6) {
+      setPhoneError("Enter the 6-digit SMS verification code.");
       return;
     }
     setPhoneError("");
-    onAuthenticate("phone", phoneInput.trim());
+    setLoading(true);
+    try {
+      await verifyPhoneOtp(e164, otpInput.trim(), confirmation);
+      await onAuthenticate("phone", e164);
+    } catch (err) {
+      setPhoneError(err instanceof Error ? err.message : "Invalid verification code.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div className="auth-page">
+      <div id="recaptcha-container" />
       {/* Top Brand Header */}
       <header className="auth-header">
         <div className="logo" aria-label="CommuteX">
@@ -378,28 +438,36 @@ export default function AuthScreen({ onAuthenticate }: AuthScreenProps) {
                   <button
                     type="button"
                     className="auth-btn auth-btn-google"
-                    onClick={() => onAuthenticate("google")}
+                    onClick={handleGoogleSignIn}
+                    disabled={loading}
                   >
                     <GoogleMark />
-                    <span>Continue with Google</span>
+                    <span>{loading ? "Signing in..." : "Continue with Google"}</span>
                   </button>
 
                   <button
                     type="button"
                     className="auth-btn auth-btn-phone"
-                    onClick={() => setPhoneStep(true)}
+                    onClick={() => {
+                      setPhoneStep(true);
+                      setPhoneError("");
+                    }}
+                    disabled={loading}
                   >
                     <PhoneIcon />
                     <span>Continue with Phone Number</span>
                   </button>
                 </div>
 
+                {phoneError && <p className="auth-error">{phoneError}</p>}
+
                 <p className="auth-footnote">
-                  Preview mode enabled for demonstration. External OAuth and SMS
-                  verification are staged for production integration.
+                  {isFirebaseConfigured
+                    ? "Secured with Firebase Authentication and verified against the CommuteX student directory."
+                    : "Preview mode enabled for local development. Configure VITE_FIREBASE_* keys for production OAuth & SMS."}
                 </p>
               </>
-            ) : (
+            ) : !otpStep ? (
               <form className="auth-phone-form" onSubmit={handlePhoneSubmit} noValidate>
                 <div className="auth-phone-head">
                   <button
@@ -414,12 +482,18 @@ export default function AuthScreen({ onAuthenticate }: AuthScreenProps) {
                     <ArrowLeftIcon />
                     <span>Back</span>
                   </button>
-                  <span className="auth-preview-tag">OPTION PREVIEW</span>
+                  <span className="auth-preview-tag">
+                    {isFirebaseConfigured ? "FIREBASE OTP" : "DEV PREVIEW"}
+                  </span>
                 </div>
 
                 <div className="auth-card-head">
                   <h2>Continue with Phone Number</h2>
-                  <p>Enter your mobile number to preview the student commute flow.</p>
+                  <p>
+                    {isFirebaseConfigured
+                      ? "We'll send a 6-digit verification code via SMS."
+                      : "Enter your mobile number to preview the student commute flow."}
+                  </p>
                 </div>
 
                 <label className="auth-input-group">
@@ -442,8 +516,62 @@ export default function AuthScreen({ onAuthenticate }: AuthScreenProps) {
 
                 {phoneError && <p className="auth-error">{phoneError}</p>}
 
-                <button type="submit" className="auth-btn auth-btn-primary">
-                  <span>Enter Commute Dashboard</span>
+                <button type="submit" className="auth-btn auth-btn-primary" disabled={loading}>
+                  <span>
+                    {loading
+                      ? "Connecting..."
+                      : isFirebaseConfigured
+                      ? "Send Verification Code"
+                      : "Enter Commute Dashboard"}
+                  </span>
+                </button>
+              </form>
+            ) : (
+              <form className="auth-phone-form" onSubmit={handleOtpVerify} noValidate>
+                <div className="auth-phone-head">
+                  <button
+                    type="button"
+                    className="auth-back-btn"
+                    onClick={() => {
+                      setOtpStep(false);
+                      setOtpInput("");
+                      setPhoneError("");
+                    }}
+                    aria-label="Back to phone number"
+                  >
+                    <ArrowLeftIcon />
+                    <span>Back</span>
+                  </button>
+                  <span className="auth-preview-tag">VERIFY SMS</span>
+                </div>
+
+                <div className="auth-card-head">
+                  <h2>Enter Verification Code</h2>
+                  <p>Enter the 6-digit code sent to +91 {phoneInput}.</p>
+                </div>
+
+                <label className="auth-input-group">
+                  <span>6-DIGIT OTP</span>
+                  <div className="auth-input-row">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="123456"
+                      value={otpInput}
+                      onChange={(e) => {
+                        setOtpInput(e.target.value);
+                        if (phoneError) setPhoneError("");
+                      }}
+                      autoFocus
+                    />
+                  </div>
+                </label>
+
+                {phoneError && <p className="auth-error">{phoneError}</p>}
+
+                <button type="submit" className="auth-btn auth-btn-primary" disabled={loading}>
+                  <span>{loading ? "Verifying..." : "Verify & Enter Dashboard"}</span>
                 </button>
               </form>
             )}
