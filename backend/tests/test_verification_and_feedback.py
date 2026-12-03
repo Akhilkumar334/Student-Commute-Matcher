@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import UPLOAD_ROOT
-from app.models import Trip, TripStatus, User
+from app.core.store import MemoryStore, utc_now_iso
 
 ADMIN_HEADERS = {"Authorization": "Bearer dev:google:aditya.sharma@rbu.ac.in"}
 NEW_DRIVER_HEADERS = {"Authorization": "Bearer dev:google:kiran.verma@rbu.ac.in"}
@@ -150,39 +148,45 @@ async def test_profile_and_local_verification_uploads_and_admin_approval(
 @pytest.mark.asyncio
 async def test_feedback_ten_negative_reports_and_admin_suspension(
     client: AsyncClient,
-    db_session: AsyncSession,
+    memory_store: MemoryStore,
 ) -> None:
-    aman = (
-        await db_session.execute(select(User).where(User.email == "aman.sharma@rbu.ac.in"))
-    ).scalar_one()
+    aman_list = await memory_store.query_eq("users", "email", "aman.sharma@rbu.ac.in")
+    assert len(aman_list) == 1
+    aman = aman_list[0]
+    aman_id = aman["id"]
 
     # Create 10 completed trips by Aman and submit 10 negative reports from 10 passengers
     for idx in range(10):
-        trip = Trip(
-            driver_id=aman.id,
-            origin_name="Palampur",
-            origin_landmark="Neugal Cafe",
-            origin_lat=32.1109,
-            origin_lng=76.5363,
-            destination_name="RBU Campus",
-            destination_gate="Main Gate",
-            dest_lat=32.1248,
-            dest_lng=76.5588,
-            route_waypoints=[],
-            departure_at=datetime.now(UTC) - timedelta(days=idx + 1),
-            total_seats=3,
-            available_seats=2,
-            max_detour_km=2.0,
-            pickup_flexibility_min=10,
-            has_ac=True,
-            vehicle_type="car",
-            estimated_distance_km=6.0,
-            estimated_saving_inr=42,
-            estimated_co2_kg=1.2,
-            status=TripStatus.COMPLETED.value,
+        trip_id = str(uuid.uuid4())
+        await memory_store.set_doc(
+            "trips",
+            trip_id,
+            {
+                "id": trip_id,
+                "driver_id": aman_id,
+                "origin_name": "Palampur",
+                "origin_landmark": "Neugal Cafe",
+                "origin_lat": 32.1109,
+                "origin_lng": 76.5363,
+                "destination_name": "RBU Campus",
+                "destination_gate": "Main Gate",
+                "dest_lat": 32.1248,
+                "dest_lng": 76.5588,
+                "route_waypoints": [],
+                "departure_at": (datetime.now(UTC) - timedelta(days=idx + 1)).isoformat(),
+                "total_seats": 3,
+                "available_seats": 2,
+                "max_detour_km": 2.0,
+                "pickup_flexibility_min": 10,
+                "has_ac": True,
+                "vehicle_type": "car",
+                "estimated_distance_km": 6.0,
+                "estimated_saving_inr": "42.00",
+                "estimated_co2_kg": 1.2,
+                "status": "completed",
+                "created_at": utc_now_iso(),
+            },
         )
-        db_session.add(trip)
-        await db_session.flush()
 
         passenger_headers = {"Authorization": f"Bearer dev:google:reporter{idx}@rbu.ac.in"}
         await client.post("/api/v1/auth/session", headers=passenger_headers, json={})
@@ -191,7 +195,7 @@ async def test_feedback_ten_negative_reports_and_admin_suspension(
             "/api/v1/feedback",
             headers=passenger_headers,
             json={
-                "trip_id": str(trip.id),
+                "trip_id": trip_id,
                 "rating": 1,
                 "comment": f"Unsafe driving incident #{idx + 1}",
                 "is_negative_report": True,
@@ -207,18 +211,18 @@ async def test_feedback_ten_negative_reports_and_admin_suspension(
     )
     assert flagged_resp.status_code == 200
     flagged_ids = [u["id"] for u in flagged_resp.json()]
-    assert str(aman.id) in flagged_ids
+    assert aman_id in flagged_ids
 
     # Admin reviews feedback history and suspends Aman
     hist_resp = await client.get(
-        f"/api/v1/admin/users/{aman.id}/feedback",
+        f"/api/v1/admin/users/{aman_id}/feedback",
         headers=ADMIN_HEADERS,
     )
     assert hist_resp.status_code == 200
     assert len(hist_resp.json()) >= 10
 
     mod_resp = await client.post(
-        f"/api/v1/admin/users/{aman.id}/moderation",
+        f"/api/v1/admin/users/{aman_id}/moderation",
         headers=ADMIN_HEADERS,
         json={"action": "suspend", "reason": "Exceeded 10 negative feedback reports"},
     )
@@ -226,7 +230,7 @@ async def test_feedback_ten_negative_reports_and_admin_suspension(
     assert mod_resp.json()["is_suspended"] is True
 
     # Suspended driver cannot offer a new ride
-    aman_headers = {"Authorization": f"Bearer dev:google:aman.sharma@rbu.ac.in"}
+    aman_headers = {"Authorization": "Bearer dev:google:aman.sharma@rbu.ac.in"}
     blocked_trip = await client.post(
         "/api/v1/trips",
         headers=aman_headers,

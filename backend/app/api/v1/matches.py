@@ -1,12 +1,11 @@
 """Smart route matching endpoints."""
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
-from app.models import User
+from app.core.store import StoreProtocol, get_store
 from app.schemas.trip import MatchCardOut
 from app.services.auth_service import get_current_user
 from app.services.matching_service import search_matches
@@ -26,13 +25,19 @@ async def search_commute_matches(
     max_detour_km: float = Query(default=5.0, ge=0.0, le=15.0),
     ac_only: bool = Query(default=False),
     vehicle_type: str | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    store: StoreProtocol = Depends(get_store),
 ) -> list[MatchCardOut]:
     """Find and rank compatible shared trips along the student's corridor."""
-    target_dt = departure_at or datetime.combine(datetime.now(UTC).date(), time(8, 0), tzinfo=UTC)
+    if departure_at is None:
+        now = datetime.now(UTC)
+        target_dt = datetime.combine(now.date(), time(8, 0), tzinfo=UTC)
+        if target_dt < now:
+            target_dt = target_dt + timedelta(days=1)
+    else:
+        target_dt = departure_at
     return await search_matches(
-        db,
+        store,
         current_user=current_user,
         origin_name=origin,
         destination_name=destination,

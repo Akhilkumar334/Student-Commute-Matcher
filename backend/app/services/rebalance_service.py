@@ -3,70 +3,62 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.models import (
-    Notification,
-    RebalanceEvent,
-    RequestStatus,
-    RideRequest,
-    Trip,
-    TripStatus,
-    User,
-)
+from app.core.store import StoreProtocol, parse_dt, utc_now_iso
 from app.schemas.rebalance import RebalanceCandidate, RebalanceEventOut
 from app.services.matching_service import format_time_label, score_trip_match
 
 
 async def _find_candidates_for_trip(
-    db: AsyncSession,
-    cancelled_trip: Trip,
-    passenger_id: uuid.UUID,
+    store: StoreProtocol,
+    cancelled_trip: dict[str, Any],
+    passenger_id: str,
     pickup_name: str,
     pickup_lat: float,
     pickup_lng: float,
-) -> list[dict]:
-    stmt = (
-        select(Trip)
-        .where(
-            Trip.id != cancelled_trip.id,
-            Trip.status == TripStatus.UPCOMING.value,
-            Trip.available_seats >= 1,
-            Trip.driver_id != passenger_id,
-        )
-        .order_by(Trip.departure_at.asc())
-    )
-    alternates = (await db.execute(stmt)).scalars().all()
-    candidates: list[dict] = []
+) -> list[dict[str, Any]]:
+    upcoming = await store.query_eq("trips", "status", "upcoming")
+    users_by_id = {u["id"]: u for u in await store.list_all("users")}
+    candidates: list[dict[str, Any]] = []
 
-    for alt in alternates:
+    for alt in upcoming:
+        if alt["id"] == cancelled_trip["id"]:
+            continue
+        if int(alt.get("available_seats", 0)) < 1:
+            continue
+        if alt.get("driver_id") == passenger_id:
+            continue
+
         evaluated = score_trip_match(
             alt,
             origin_name=pickup_name,
-            destination_name=cancelled_trip.destination_name,
+            destination_name=cancelled_trip["destination_name"],
             origin_lat=pickup_lat,
             origin_lng=pickup_lng,
-            dest_lat=cancelled_trip.dest_lat,
-            dest_lng=cancelled_trip.dest_lng,
-            target_departure_at=cancelled_trip.departure_at,
-            max_detour_km=max(alt.max_detour_km, 5.0),
+            dest_lat=float(cancelled_trip.get("dest_lat", 32.1850)),
+            dest_lng=float(cancelled_trip.get("dest_lng", 76.3950)),
+            target_departure_at=parse_dt(cancelled_trip["departure_at"]),
+            max_detour_km=max(float(alt.get("max_detour_km", 2.0)), 5.0),
         )
         if evaluated is None:
             continue
+        driver = users_by_id.get(alt["driver_id"])
+        if driver is None:
+            continue
+        dep_dt = parse_dt(alt["departure_at"])
         candidates.append(
             {
-                "trip_id": str(alt.id),
-                "driver_name": alt.driver.full_name,
-                "driver_initials": alt.driver.initials,
-                "avatar_tone": alt.driver.avatar_tone,
-                "vehicle_type": alt.vehicle_type,
-                "departure_at": alt.departure_at.isoformat(),
-                "departure_label": format_time_label(alt.departure_at),
-                "available_seats": alt.available_seats,
+                "trip_id": alt["id"],
+                "driver_name": driver["full_name"],
+                "driver_initials": driver["initials"],
+                "avatar_tone": driver.get("avatar_tone", "green"),
+                "vehicle_type": alt.get("vehicle_type", "car"),
+                "departure_at": dep_dt.isoformat(),
+                "departure_label": format_time_label(dep_dt),
+                "available_seats": int(alt["available_seats"]),
                 "match_score": evaluated.match_score,
                 "detour_km": evaluated.detour_km,
             }
@@ -76,186 +68,110 @@ async def _find_candidates_for_trip(
     return candidates[:5]
 
 
-async def cancel_trip_and_rebalance(
-    db: AsyncSession,
-    driver: User,
-    trip_id: uuid.UUID,
-) -> list[RebalanceEvent]:
-    """Cancel a driver's trip and create rebalance events + notifications for affected riders."""
-    stmt = (
-        select(Trip)
-        .options(selectinload(Trip.ride_requests).selectinload(RideRequest.passenger))
-        .where(Trip.id == trip_id)
-        .with_for_update()
+def _event_to_out(e: dict[str, Any]) -> RebalanceEventOut:
+    return RebalanceEventOut(
+        id=e["id"],
+        cancelled_trip_id=e["cancelled_trip_id"],
+        passenger_id=e["passenger_id"],
+        selected_trip_id=e.get("selected_trip_id"),
+        candidates=[RebalanceCandidate(**c) for c in e.get("candidate_snapshots", [])],
+        total_affected_passengers=int(e.get("total_affected_passengers", 1)),
+        reassigned_passengers=int(e.get("reassigned_passengers", 0)),
+        status=e["status"],
+        created_at=parse_dt(e["created_at"]),
     )
-    trip = (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def cancel_trip_and_rebalance(
+    store: StoreProtocol,
+    driver: dict[str, Any],
+    trip_id: str,
+) -> list[RebalanceEventOut]:
+    """Cancel a driver's trip and create rebalance events + notifications for affected riders."""
+    trip = await store.get_doc("trips", trip_id)
     if trip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found")
-    if trip.driver_id != driver.id:
+    if trip.get("driver_id") != driver["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not the trip driver")
-    if trip.status == TripStatus.CANCELLED.value:
+    if trip.get("status") == "cancelled":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Trip is already cancelled")
 
-    trip.status = TripStatus.CANCELLED.value
-    affected = [
-        req
-        for req in trip.ride_requests
-        if req.status in (RequestStatus.CONFIRMED.value, RequestStatus.REQUESTED.value)
-    ]
+    await store.update_doc("trips", trip_id, {"status": "cancelled"})
+    reqs = await store.query_eq("ride_requests", "trip_id", trip_id)
+    affected = [r for r in reqs if r.get("status") in ("confirmed", "requested")]
 
-    events: list[RebalanceEvent] = []
+    events: list[RebalanceEventOut] = []
     for req in affected:
-        req.status = RequestStatus.CANCELLED.value
+        await store.update_doc("ride_requests", req["id"], {"status": "cancelled"})
         candidates = await _find_candidates_for_trip(
-            db,
+            store,
             trip,
-            req.passenger_id,
-            req.pickup_name,
-            req.pickup_lat,
-            req.pickup_lng,
+            req["passenger_id"],
+            req["pickup_name"],
+            float(req.get("pickup_lat", 32.1109)),
+            float(req.get("pickup_lng", 76.5363)),
         )
-        event = RebalanceEvent(
-            cancelled_trip_id=trip.id,
-            passenger_id=req.passenger_id,
-            candidate_snapshots=candidates,
-            total_affected_passengers=len(affected),
-            reassigned_passengers=0,
-            status="pending",
-        )
-        db.add(event)
-        await db.flush()
+        event_id = str(uuid.uuid4())
+        event_doc = {
+            "id": event_id,
+            "cancelled_trip_id": trip_id,
+            "passenger_id": req["passenger_id"],
+            "selected_trip_id": None,
+            "candidate_snapshots": candidates,
+            "total_affected_passengers": len(affected),
+            "reassigned_passengers": 0,
+            "status": "pending",
+            "created_at": utc_now_iso(),
+        }
+        saved_event = await store.set_doc("rebalance_events", event_id, event_doc)
 
-        db.add(
-            Notification(
-                user_id=req.passenger_id,
-                kind="rebalance",
-                title="Your driver cancelled",
-                body=f"CommuteX found {len(candidates)} alternate trip(s) along your route.",
-                payload={"rebalance_event_id": str(event.id), "cancelled_trip_id": str(trip.id)},
-            )
+        notif_id = str(uuid.uuid4())
+        await store.set_doc(
+            "notifications",
+            notif_id,
+            {
+                "id": notif_id,
+                "user_id": req["passenger_id"],
+                "kind": "rebalance",
+                "title": "Your driver cancelled",
+                "body": f"CommuteX found {len(candidates)} alternate trip(s) along your route.",
+                "payload": {"rebalance_event_id": event_id, "cancelled_trip_id": trip_id},
+                "is_read": False,
+                "created_at": utc_now_iso(),
+            },
         )
-        events.append(event)
+        events.append(_event_to_out(saved_event))
 
-    await db.commit()
-    for event in events:
-        await db.refresh(event)
     return events
 
 
-async def list_rebalance_events(db: AsyncSession, passenger: User) -> list[RebalanceEventOut]:
+async def list_rebalance_events(
+    store: StoreProtocol,
+    passenger: dict[str, Any],
+) -> list[RebalanceEventOut]:
     """Return active and recent rebalance events for a student."""
-    stmt = (
-        select(RebalanceEvent)
-        .where(RebalanceEvent.passenger_id == passenger.id)
-        .order_by(RebalanceEvent.created_at.desc())
-    )
-    events = (await db.execute(stmt)).scalars().all()
-    return [
-        RebalanceEventOut(
-            id=e.id,
-            cancelled_trip_id=e.cancelled_trip_id,
-            passenger_id=e.passenger_id,
-            selected_trip_id=e.selected_trip_id,
-            candidates=[RebalanceCandidate(**c) for c in e.candidate_snapshots],
-            total_affected_passengers=e.total_affected_passengers,
-            reassigned_passengers=e.reassigned_passengers,
-            status=e.status,
-            created_at=e.created_at,
-        )
-        for e in events
-    ]
+    raw = await store.query_eq("rebalance_events", "passenger_id", passenger["id"])
+    raw.sort(key=lambda e: parse_dt(e["created_at"]), reverse=True)
+    return [_event_to_out(e) for e in raw]
 
 
 async def accept_rebalance_event(
-    db: AsyncSession,
-    passenger: User,
-    event_id: uuid.UUID,
-    selected_trip_id: uuid.UUID,
+    store: StoreProtocol,
+    passenger: dict[str, Any],
+    event_id: str,
+    selected_trip_id: str,
 ) -> RebalanceEventOut:
     """Atomically transfer an affected passenger onto an alternate trip."""
-    ev_stmt = select(RebalanceEvent).where(RebalanceEvent.id == event_id).with_for_update()
-    event = (await db.execute(ev_stmt)).scalar_one_or_none()
-    if event is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rebalance event not found")
-    if event.passenger_id != passenger.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your rebalance event")
-    if event.status == "reassigned":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Already reassigned")
-
-    trip_stmt = select(Trip).where(Trip.id == selected_trip_id).with_for_update()
-    new_trip = (await db.execute(trip_stmt)).scalar_one_or_none()
-    if new_trip is None or new_trip.status != TripStatus.UPCOMING.value:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alternate trip unavailable")
-    if new_trip.available_seats < 1:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Selected alternate trip is now full")
-
-    matched_snapshot = next(
-        (c for c in event.candidate_snapshots if c["trip_id"] == str(selected_trip_id)),
-        None,
+    updated = await store.accept_rebalance_tx(
+        event_id=event_id,
+        passenger_id=passenger["id"],
+        selected_trip_id=selected_trip_id,
     )
-    match_score = matched_snapshot["match_score"] if matched_snapshot else 90
-    detour_km = matched_snapshot["detour_km"] if matched_snapshot else 1.0
-
-    new_trip.available_seats -= 1
-
-    old_req_stmt = select(RideRequest).where(
-        RideRequest.trip_id == event.cancelled_trip_id,
-        RideRequest.passenger_id == passenger.id,
-    )
-    old_req = (await db.execute(old_req_stmt)).scalar_one_or_none()
-    if old_req is not None:
-        old_req.status = RequestStatus.REASSIGNED.value
-
-    new_req = RideRequest(
-        trip_id=new_trip.id,
-        passenger_id=passenger.id,
-        pickup_name=old_req.pickup_name if old_req else new_trip.origin_name,
-        pickup_lat=old_req.pickup_lat if old_req else new_trip.origin_lat,
-        pickup_lng=old_req.pickup_lng if old_req else new_trip.origin_lng,
-        dropoff_name=old_req.dropoff_name if old_req else new_trip.destination_name,
-        match_score=match_score,
-        route_overlap_pct=min(99, match_score + 2),
-        time_compatibility_pct=match_score,
-        detour_km=detour_km,
-        estimated_saving_inr=new_trip.estimated_saving_inr,
-        status=RequestStatus.CONFIRMED.value,
-        reassigned_from_trip_id=event.cancelled_trip_id,
-    )
-    db.add(new_req)
-
-    event.selected_trip_id = new_trip.id
-    event.reassigned_passengers = event.reassigned_passengers + 1
-    event.status = "reassigned"
-
-    notif_stmt = select(Notification).where(
-        Notification.user_id == passenger.id,
-        Notification.is_read.is_(False),
-    )
-    for notif in (await db.execute(notif_stmt)).scalars().all():
-        if notif.payload.get("rebalance_event_id") == str(event.id):
-            notif.is_read = True
-
-    await db.commit()
-    await db.refresh(event)
-
-    return RebalanceEventOut(
-        id=event.id,
-        cancelled_trip_id=event.cancelled_trip_id,
-        passenger_id=event.passenger_id,
-        selected_trip_id=event.selected_trip_id,
-        candidates=[RebalanceCandidate(**c) for c in event.candidate_snapshots],
-        total_affected_passengers=event.total_affected_passengers,
-        reassigned_passengers=event.reassigned_passengers,
-        status=event.status,
-        created_at=event.created_at,
-    )
+    return _event_to_out(updated)
 
 
-async def list_notifications(db: AsyncSession, user: User) -> list[Notification]:
+async def list_notifications(store: StoreProtocol, user: dict[str, Any]) -> list[dict[str, Any]]:
     """Return notifications for the signed-in student."""
-    stmt = (
-        select(Notification)
-        .where(Notification.user_id == user.id)
-        .order_by(Notification.created_at.desc())
-    )
-    return list((await db.execute(stmt)).scalars().all())
+    items = await store.query_eq("notifications", "user_id", user["id"])
+    items.sort(key=lambda n: parse_dt(n["created_at"]), reverse=True)
+    return items

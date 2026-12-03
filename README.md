@@ -2,7 +2,7 @@
 
 **CommuteX** is a smart campus carpooling and ride-matching web application designed for university students. It helps verified students match daily commute routes, share spare vehicle seats, manage incoming ride requests, handle last-minute trip cancellations through dynamic trip rebalancing, and track personal and campus-wide savings on travel cost, fuel, and CO₂ emissions.
 
-> **Full-Stack Architecture:** React 19 + TypeScript + Vite frontend (`frontend/`), **Firebase Authentication** (Google + Phone OTP), **Vercel** deployment config, **FastAPI** backend (`backend/`), and **PostgreSQL 16** persistence (with local `AUTH_DEV_MODE` preview support). See [REVIEW.md](REVIEW.md) for the frontend audit and architecture notes.
+> **100% Firebase + Vercel Stack:** React 19 + TypeScript + Vite frontend (`frontend/`), **Firebase Authentication** (Google + Phone OTP), **Cloud Firestore** database (via `firebase-admin` in FastAPI), and **Vercel** single-project deployment (`api/index.py` + `frontend/dist`). See [REVIEW.md](REVIEW.md) for the frontend audit and architecture notes.
 
 ---
 
@@ -22,7 +22,7 @@ Daily student commuting around university campuses suffers from several recurrin
 CommuteX replaces scattered group-chat coordination with a structured, verified student commute network:
 
 1. **Campus-Verified Access (`AuthScreen` + Firebase Auth)**
-   - Sign-in flow supporting **Google** and **Phone Number (`+91` SMS OTP)** via Firebase Authentication (with `AUTH_DEV_MODE` local preview fallback), verified server-side via `firebase-admin` and synced to PostgreSQL.
+   - Sign-in flow supporting **Google** and **Phone Number (`+91` SMS OTP)** via Firebase Authentication, verified server-side via `firebase-admin` and synced to Cloud Firestore.
    - Features an animated **Live Campus Corridor** transit visualization demonstrating route overlap and reduced gate vehicle count.
 
 2. **Smart Route & Compatibility Matching (`Home` & `Find a Ride`)**
@@ -31,13 +31,12 @@ CommuteX replaces scattered group-chat coordination with a structured, verified 
      - **Departure time compatibility (%)**
      - **Maximum detour distance** (e.g., `0.8 km – 1.6 km`)
      - **Available seat capacity**
-   - Displays visual route overlays, per-ride cost savings (₹), and clear match explanations.
 
 3. **4-Step Ride Offering & Provider Request Management (`Offer a Ride` & `Ride Requests`)**
-   - Drivers publish commutes in four guided steps (**Route → Vehicle → Preferences → Review**) and review incoming student requests with atomic seat reservation (`SELECT ... FOR UPDATE`).
+   - Drivers publish commutes in four guided steps (**Route → Vehicle → Preferences → Review**) and review incoming student requests with Firestore `@firestore.transactional` seat reservation.
 
 4. **Dynamic Trip Rebalancing (`Rebalance Modal`)**
-   - When a driver cancels an upcoming trip, CommuteX scores alternate corridor trips, creates a `RebalanceEvent` + `Notification`, and lets affected passengers accept one-click reassignment (`Cancelled trip → Recalculate → Find capacity → Reassign`).
+   - When a driver cancels an upcoming trip, CommuteX scores alternate corridor trips, creates a `rebalance_events` record + `notifications` alert, and lets affected passengers accept one-click reassignment (`Cancelled trip → Recalculate → Find capacity → Reassign`).
 
 5. **Commute Timeline & Sustainability Impact (`My Trips` & `Impact`)**
    - **My Trips:** Organizes *Upcoming*, *Active*, and *Completed* rides with driver/passenger info, match scores, and trip actions.
@@ -48,9 +47,9 @@ CommuteX replaces scattered group-chat coordination with a structured, verified 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript 5.7, Vite 8, Tailwind CSS v4, Firebase Web SDK (`firebase/auth`)
-- **Backend:** FastAPI, Pydantic v2, SQLAlchemy 2.0 (async), `asyncpg`, Alembic, `firebase-admin`
-- **Database:** PostgreSQL 16 (Docker Compose locally; SSL-ready for Neon/Supabase in production)
-- **Hosting:** Vercel (`vercel.json` / `frontend/vercel.json`) + ASGI container (`backend/Dockerfile`)
+- **Backend:** FastAPI, Pydantic v2, `firebase-admin` (Auth verification + Cloud Firestore)
+- **Database:** Cloud Firestore (`users`, `trips`, `ride_requests`, `rebalance_events`, `notifications`, `impact_records`)
+- **Hosting:** Vercel (`vercel.json` + `api/index.py` Python Serverless Function + `frontend/dist`)
 
 ---
 
@@ -60,26 +59,23 @@ CommuteX replaces scattered group-chat coordination with a structured, verified 
 Student-Commute-Matcher/
 ├── README.md
 ├── REVIEW.md
-├── docker-compose.yml              # PostgreSQL 16 service
-├── vercel.json                     # Vercel SPA config
+├── vercel.json                     # Single-project Vercel build & /api rewrite config
+├── requirements.txt                # Python dependencies for Vercel Serverless Function
+├── api/
+│   └── index.py                    # Vercel ASGI entrypoint exporting FastAPI app
 ├── .env.example                    # Backend environment template
 ├── backend/
 │   ├── pyproject.toml
-│   ├── Dockerfile
-│   ├── alembic.ini & alembic/      # PostgreSQL migrations
-│   ├── api/index.py                # Optional Vercel Python ASGI entrypoint
 │   ├── app/
 │   │   ├── main.py                 # FastAPI app & CORS
-│   │   ├── core/                   # Config, async DB session, Firebase Admin
-│   │   ├── models/                 # SQLAlchemy 2.0 ORM models
+│   │   ├── core/                   # Config, Firebase Admin init, Firestore store
 │   │   ├── schemas/                # Pydantic v2 schemas
 │   │   ├── services/               # Auth, matching, trip, rebalance, impact logic
 │   │   ├── api/v1/                 # Versioned REST endpoints
-│   │   └── seeds/seed_demo.py      # Idempotent Palampur -> RBU demo seed
-│   └── tests/                      # Pytest async integration tests
+│   │   └── seeds/seed_demo.py      # Idempotent Palampur -> RBU Firestore seeder
+│   └── tests/                      # Pytest async integration tests (MemoryStore)
 └── frontend/
     ├── .env.example
-    ├── vercel.json
     ├── vite.config.ts              # Includes /api proxy to FastAPI :8000
     └── src/
         ├── App.tsx                 # Main app shell & wired screens
@@ -101,24 +97,18 @@ Student-Commute-Matcher/
 cp .env.example .env
 cp frontend/.env.example frontend/.env
 ```
-By default, `AUTH_DEV_MODE=true` and `VITE_AUTH_DEV_MODE=true` allow local sign-in testing before adding Firebase credentials.
+Fill in your Firebase Web SDK keys (`VITE_FIREBASE_*`) in `frontend/.env` and `FIREBASE_PROJECT_ID` + `FIREBASE_CREDENTIALS_JSON` in `.env`.
 
-### 2. PostgreSQL 16 (Docker)
-```bash
-docker-compose up -d db
-```
-
-### 3. FastAPI Backend (`backend/`)
+### 2. FastAPI Backend (`backend/`)
 ```bash
 cd backend
 uv sync --python 3.12
-uv run alembic upgrade head
 uv run python -m app.seeds.seed_demo
 uv run uvicorn app.main:app --reload --port 8000
 ```
 API docs are available at `http://127.0.0.1:8000/docs`.
 
-### 4. Frontend (`frontend/`)
+### 3. Frontend (`frontend/`)
 ```bash
 cd frontend
 npm install
