@@ -14,9 +14,7 @@ import { RideRequestsPage } from "./components/ProviderRequests";
 import { Button, Icon, MatchRing, type IconName } from "./components/ui";
 import { getStoredToken, logoutSession } from "./lib/firebase";
 import type {
-  CommunityImpactOut,
   HomeDashboardOut,
-  ImpactSummaryOut,
   IncomingRequestsResponse,
   MatchCardOut,
   RebalanceEventOut,
@@ -66,7 +64,6 @@ const navItems = [
     icon: "inbox" as IconName,
   },
   { id: "trips", label: "My Trips", short: "Trips", icon: "calendar" as IconName },
-  { id: "impact", label: "Impact", icon: "leaf" as IconName },
   { id: "admin", label: "Admin", short: "Admin", icon: "shield" as IconName },
 ];
 
@@ -1397,163 +1394,6 @@ function Trips({
   );
 }
 
-function Impact({
-  impact,
-  community,
-}: {
-  impact: ImpactSummaryOut | null;
-  community: CommunityImpactOut | null;
-}) {
-  const totalSaved = impact ? formatInr(impact.total_saved_inr) : "1,240";
-  const monthDelta = impact?.month_delta_pct ?? 18;
-  const thisWeek = impact ? formatInr(impact.this_week_saved_inr) : "326";
-  const series = impact?.weekly_series ?? [
-    { label: "W1", amount_inr: 95, height_pct: 38 },
-    { label: "W2", amount_inr: 135, height_pct: 55 },
-    { label: "W3", amount_inr: 118, height_pct: 48 },
-    { label: "W4", amount_inr: 175, height_pct: 71 },
-    { label: "W5", amount_inr: 148, height_pct: 60 },
-    { label: "W6", amount_inr: 192, height_pct: 78 },
-    { label: "W7", amount_inr: 168, height_pct: 68 },
-    { label: "W8", amount_inr: 209, height_pct: 92 },
-  ];
-
-  return (
-    <main className="page impact-page">
-      <div className="impact-hero">
-        <div>
-          <p className="eyebrow">YOUR IMPACT · THIS MONTH</p>
-          <h1>
-            Your commute is making
-            <br />a difference.
-          </h1>
-          <p>
-            Every shared route reduces cost, traffic and unnecessary emissions.
-          </p>
-        </div>
-        <div className="big-saving">
-          <small>TOTAL SAVED</small>
-          <strong>
-            <sup>₹</sup>
-            {totalSaved}
-          </strong>
-          <span>
-            <i>+{monthDelta}%</i> from last month
-          </span>
-        </div>
-      </div>
-
-      <section className="impact-grid">
-        <div className="chart-panel">
-          <div className="panel-heading">
-            <div>
-              <span>WEEKLY SAVINGS</span>
-              <strong>
-                ₹{thisWeek} <small>this week</small>
-              </strong>
-            </div>
-            <button type="button">
-              Last {series.length} weeks <Icon name="chevron" size={14} />
-            </button>
-          </div>
-          <div className="bar-chart">
-            {series.map((pt, i) => (
-              <div key={pt.label}>
-                <span
-                  style={{ height: `${pt.height_pct}%` }}
-                  className={i === series.length - 1 ? "active" : ""}
-                >
-                  {i === series.length - 1 && (
-                    <b>₹{formatInr(pt.amount_inr)}</b>
-                  )}
-                </span>
-                <small>{pt.label}</small>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="impact-totals">
-          <div>
-            <span className="metric-icon">
-              <Icon name="route" />
-            </span>
-            <strong>{impact?.shared_trips_total ?? 18}</strong>
-            <p>shared trips</p>
-            <small>{impact?.shared_trips_month ?? 6} this month</small>
-          </div>
-          <div>
-            <span className="metric-icon">
-              <Icon name="leaf" />
-            </span>
-            <strong>{impact?.co2_avoided_kg ?? 42} kg</strong>
-            <p>CO₂ avoided</p>
-            <small>≈ {impact?.planted_trees_equiv ?? 2} planted trees</small>
-          </div>
-          <div>
-            <span className="metric-icon">
-              <Icon name="users" />
-            </span>
-            <strong>{impact?.shared_seats_total ?? 27}</strong>
-            <p>shared seats</p>
-            <small>{impact?.seat_utilization_pct ?? 72}% utilization</small>
-          </div>
-        </div>
-
-        <div className="distance-story">
-          <div className="orbit">
-            <span>
-              {Math.round(impact?.distance_avoided_km ?? 86)}
-              <small>KM</small>
-            </span>
-            <i></i>
-            <i></i>
-            <i></i>
-          </div>
-          <div>
-            <p className="eyebrow">THIS MONTH</p>
-            <h2>
-              You avoided approximately{" "}
-              {Math.round(impact?.distance_avoided_km ?? 86)} km of unnecessary
-              vehicle travel.
-            </h2>
-            <p>
-              That’s roughly the distance from Palampur to Mandi—removed from
-              the road through better seat sharing.
-            </p>
-          </div>
-        </div>
-
-        <div className="community-panel">
-          <div>
-            <p className="eyebrow">
-              {(community?.campus_name ?? "RBU")
-                .replace(" Campus", "")
-                .toUpperCase()}{" "}
-              COMMUNITY
-            </p>
-            <h2>Together, students are travelling smarter.</h2>
-          </div>
-          <div className="community-stats">
-            <span>
-              <strong>₹{formatInr(community?.total_saved_inr ?? 1240)}</strong>
-              <small>total saved</small>
-            </span>
-            <span>
-              <strong>{community?.shared_trips ?? 8}</strong>
-              <small>shared trips</small>
-            </span>
-            <span>
-              <strong>{community?.co2_avoided_kg ?? 42} kg</strong>
-              <small>CO₂ avoided</small>
-            </span>
-          </div>
-        </div>
-      </section>
-    </main>
-  );
-}
-
 function OfferDrawer({
   close,
   user,
@@ -2274,8 +2114,6 @@ export default function App() {
   const [rebalanceEvents, setRebalanceEvents] = useState<RebalanceEventOut[]>(
     PREVIEW_REBALANCE_EVENTS
   );
-  const [impact, setImpact] = useState<ImpactSummaryOut | null>(null);
-  const [community, setCommunity] = useState<CommunityImpactOut | null>(null);
 
   const [offeredRides, setOfferedRides] = useState<OfferedRide[]>(
     INITIAL_OFFERED_RIDES
@@ -2343,15 +2181,13 @@ export default function App() {
         loggedInUser.commute_preference?.default_destination ??
         loggedInUser.campus_name;
 
-      const [dashRes, matchesRes, tripsRes, incRes, rebRes, impRes, commRes] =
+      const [dashRes, matchesRes, tripsRes, incRes, rebRes] =
         await Promise.allSettled([
           api.getHomeDashboard(),
           api.searchMatches({ origin, destination: dest, maxDetourKm: 5.0 }),
           api.getMyTrips(),
           api.getIncomingRequests(),
           api.getRebalanceEvents(),
-          api.getImpactSummary(8),
-          api.getCommunityImpact(),
         ]);
 
       if (dashRes.status === "fulfilled") setDashboard(dashRes.value);
@@ -2366,8 +2202,6 @@ export default function App() {
         setRideRequests(mapped.requests);
       }
       if (rebRes.status === "fulfilled") setRebalanceEvents(rebRes.value);
-      if (impRes.status === "fulfilled") setImpact(impRes.value);
-      if (commRes.status === "fulfilled") setCommunity(commRes.value);
     },
     [pausedRideIds]
   );
@@ -2809,7 +2643,6 @@ export default function App() {
           onRateTrip={(trip) => setFeedbackTrip(trip)}
         />
       )}
-      {active === "impact" && <Impact impact={impact} community={community} />}
       {active === "admin" && (
         <AdminDashboard
           backendConnected={backendConnected}
