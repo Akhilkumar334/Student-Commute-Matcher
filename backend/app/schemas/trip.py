@@ -13,6 +13,7 @@ from app.core.constants import (
     DEFAULT_ORIGIN_LAT,
     DEFAULT_ORIGIN_LNG,
 )
+from app.schemas.pricing import PricingBreakdownOut, TerrainType, WeatherCondition
 
 
 class DriverSummary(BaseModel):
@@ -42,6 +43,7 @@ class MatchCardOut(BaseModel):
     has_ac: bool
     vehicle_type: str
     fare_inr: Decimal = Decimal("50.00")
+    pricing_breakdown: PricingBreakdownOut | None = None
     estimated_saving_inr: Decimal
     explanation: str
 
@@ -61,7 +63,13 @@ class TripCreate(BaseModel):
     max_detour_km: float = Field(default=2.0, ge=0.0, le=15.0)
     pickup_flexibility_min: int = Field(default=10, ge=0, le=60)
     has_ac: bool = True
-    fare_inr: Decimal = Field(default=Decimal("50.00"), ge=0, le=5000)
+    terrain_override: TerrainType | None = None
+    weather_override: WeatherCondition | None = None
+    fare_inr: Decimal | None = Field(default=None, ge=0, le=5000)
+
+
+class TripProgressUpdate(BaseModel):
+    distance_traveled_km: float = Field(ge=0.0, le=500.0)
 
 
 class PassengerChip(BaseModel):
@@ -112,14 +120,13 @@ class TripTimelineItem(BaseModel):
     departure_at: datetime
     total_seats: int
     available_seats: int = 0
+    max_detour_km: float = 2.0
+    pickup_flexibility_min: int = 15
     vehicle_type: str = "car"
     has_ac: bool = True
     fare_inr: Decimal = Decimal("50.00")
-    available_seats: int
-    max_detour_km: float = 2.0
-    pickup_flexibility_min: int = 15
-    vehicle_type: str
-    has_ac: bool
+    pricing_breakdown: PricingBreakdownOut | None = None
+    distance_traveled_km: float = 0.0
     is_paused: bool = False
     status: str
     request_id: str | None = None

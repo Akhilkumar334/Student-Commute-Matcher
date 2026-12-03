@@ -46,6 +46,15 @@ async def test_publish_request_accept_and_rebalance_flow(client: AsyncClient) ->
     )
     assert verify_stu.status_code == 200
 
+    # Driver funds Security Wallet with minimum >= Rs 200
+    topup_resp = await client.post(
+        "/api/v1/wallet/topup",
+        headers=DRIVER_HEADERS,
+        json={"amount_inr": 300, "payment_method": "upi"},
+    )
+    assert topup_resp.status_code == 200
+    assert topup_resp.json()["is_security_met"] is True
+
     # 1. Verified driver publishes a 1-seat trip
     trip_resp = await client.post(
         "/api/v1/trips",

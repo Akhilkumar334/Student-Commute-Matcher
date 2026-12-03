@@ -34,6 +34,8 @@ class AdminOverviewOut(BaseModel):
     negative_reports: int
     average_rating: float
     total_fare_volume_inr: Decimal
+    total_wallet_security_inr: Decimal = Decimal("0.00")
+    total_convenience_fees_inr: Decimal = Decimal("0.00")
     recent_activities: list[AdminActivityItem] = Field(default_factory=list)
 
 

@@ -5,6 +5,8 @@ import type {
   AdminFeedbackItemOut,
   AdminOverviewOut,
   AdminTripOut,
+  AdminWalletOverviewOut,
+  AdminWalletUserOut,
   FeedbackOut,
   UserOut,
 } from "../types/api";
@@ -18,7 +20,7 @@ interface AdminDashboardProps {
   onNotify: (msg: string) => void;
 }
 
-type AdminSection = "overview" | "users" | "rides" | "bookings" | "feedback";
+type AdminSection = "overview" | "users" | "rides" | "bookings" | "wallets" | "feedback";
 
 function resolveDocUrl(path?: string | null): string | null {
   if (!path) return null;
@@ -75,6 +77,12 @@ export default function AdminDashboard({
   const [onlyNegative, setOnlyNegative] = useState(false);
   const [allFeedbacks, setAllFeedbacks] = useState<AdminFeedbackItemOut[]>([]);
 
+  // Wallets state
+  const [walletOverview, setWalletOverview] = useState<AdminWalletOverviewOut | null>(null);
+  const [adjustTarget, setAdjustTarget] = useState<AdminWalletUserOut | null>(null);
+  const [adjustAmount, setAdjustAmount] = useState(100);
+  const [adjustReason, setAdjustReason] = useState("");
+
   // Shared UI state
   const [loading, setLoading] = useState(false);
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
@@ -118,6 +126,9 @@ export default function AdminDashboard({
       } else if (section === "feedback") {
         const list = await api.adminListAllFeedback(onlyNegative);
         setAllFeedbacks(list);
+      } else if (section === "wallets") {
+        const w = await api.adminListWallets();
+        setWalletOverview(w);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Could not load admin data");
@@ -336,6 +347,28 @@ export default function AdminDashboard({
     });
   };
 
+  const handleSaveWalletAdjustment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustTarget || !adjustReason.trim() || adjustAmount === 0) return;
+    const targetUser = adjustTarget;
+    const amt = adjustAmount;
+    const rsn = adjustReason.trim();
+    setConfirmState({
+      title: `${amt >= 0 ? "Credit" : "Debit"} Rs ${Math.abs(amt)} (${targetUser.full_name})?`,
+      message: `Reason: "${rsn}". This will be recorded in the wallet audit ledger.`,
+      confirmLabel: amt >= 0 ? "Credit Wallet" : "Debit Wallet",
+      danger: amt < 0,
+      onConfirm: async () => {
+        await api.adminAdjustWallet(targetUser.user_id, amt, rsn);
+        const updated = await api.adminListWallets();
+        setWalletOverview(updated);
+        setAdjustTarget(null);
+        setAdjustReason("");
+        onNotify(`Adjusted ${targetUser.full_name}'s wallet by Rs ${amt}`);
+      },
+    });
+  };
+
   const handleBookingStatusChange = async (
     bookingId: string,
     nextStatus: "requested" | "confirmed" | "declined" | "cancelled" | "completed"
@@ -388,6 +421,7 @@ export default function AdminDashboard({
               ["users", "Users & Verification"],
               ["rides", "Rides Management"],
               ["bookings", "Bookings & History"],
+              ["wallets", "Wallets & Fees"],
               ["feedback", "Feedback & Reports"],
             ] as const
           ).map(([key, label]) => (
@@ -439,6 +473,13 @@ export default function AdminDashboard({
                   <small>
                     {overview?.confirmed_bookings ?? 0} confirmed · {overview?.pending_bookings ?? 0}{" "}
                     pending
+                  </small>
+                </div>
+                <div className="kpi-card">
+                  <span>SECURITY WALLETS</span>
+                  <strong>Rs {Math.round(Number(overview?.total_wallet_security_inr ?? 0))}</strong>
+                  <small>
+                    Rs {Math.round(Number(overview?.total_convenience_fees_inr ?? 0))} fees collected
                   </small>
                 </div>
               </section>
@@ -1095,8 +1136,164 @@ export default function AdminDashboard({
               </div>
             </>
           )}
+
+          {/* 5. WALLETS & CONVENIENCE FEES SECTION */}
+          {section === "wallets" && (
+            <>
+              <section className="provider-kpis">
+                <div className="kpi-card highlight">
+                  <span>TOTAL SECURITY HELD</span>
+                  <strong>
+                    Rs {Number(walletOverview?.total_security_held_inr ?? 0).toFixed(0)}
+                  </strong>
+                  <small>
+                    Min driver deposit: Rs{" "}
+                    {Number(walletOverview?.minimum_security_inr ?? 200).toFixed(0)}
+                  </small>
+                </div>
+                <div className="kpi-card">
+                  <span>FEES COLLECTED</span>
+                  <strong>
+                    Rs {Number(walletOverview?.total_convenience_fees_inr ?? 0).toFixed(0)}
+                  </strong>
+                  <small>From late / 2.5+ km cancellations</small>
+                </div>
+                <div className="kpi-card">
+                  <span>PENDING PASSENGER DUES</span>
+                  <strong>
+                    Rs {Number(walletOverview?.total_pending_dues_inr ?? 0).toFixed(0)}
+                  </strong>
+                  <small>Unsettled late-cancel fees</small>
+                </div>
+              </section>
+
+              <div className="admin-users-list" style={{ marginTop: "14px" }}>
+                {loading ? (
+                  <p className="pv-subcopy">Loading wallet directory...</p>
+                ) : !walletOverview || walletOverview.wallets.length === 0 ? (
+                  <p className="pv-subcopy">No wallet accounts found.</p>
+                ) : (
+                  walletOverview.wallets.map((w) => (
+                    <article key={w.user_id} className="admin-user-card">
+                      <div className="admin-user-head">
+                        <div>
+                          <div className="pv-name-row">
+                            <h3>{w.full_name}</h3>
+                            <span
+                              className={`verify-badge ${w.is_security_met ? "driver" : "danger"}`}
+                            >
+                              {w.is_security_met ? "Security Active" : "Below Minimum"}
+                            </span>
+                          </div>
+                          <p className="admin-user-meta">
+                            {w.email || "No email"} · {w.profession.replace("_", " ")} · Driver:{" "}
+                            {w.driver_verification_status}
+                          </p>
+                        </div>
+                        <div className="admin-user-actions">
+                          <strong>Bal: Rs {Number(w.wallet_balance_inr).toFixed(2)}</strong>
+                          {Number(w.pending_dues_inr) > 0 && (
+                            <span className="verify-badge danger">
+                              Dues: Rs {Number(w.pending_dues_inr).toFixed(2)}
+                            </span>
+                          )}
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              setAdjustTarget(w);
+                              setAdjustAmount(200);
+                              setAdjustReason("");
+                            }}
+                          >
+                            Adjust Balance
+                          </Button>
+                        </div>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
+
+              {walletOverview && walletOverview.recent_transactions.length > 0 && (
+                <div className="pv-card" style={{ marginTop: "18px" }}>
+                  <h3>Recent Wallet &amp; Fee Ledger</h3>
+                  <div className="wallet-ledger-list">
+                    {walletOverview.recent_transactions.slice(0, 20).map((tx) => {
+                      const amt = Number(tx.amount_inr);
+                      return (
+                        <article key={tx.id} className="wallet-ledger-item">
+                          <div>
+                            <strong>{tx.type.replace(/_/g, " ").toUpperCase()}</strong>
+                            <p>{tx.reason}</p>
+                            <small>{new Date(tx.created_at).toLocaleString()}</small>
+                          </div>
+                          <div className={`wallet-ledger-amt ${amt >= 0 ? "credit" : "debit"}`}>
+                            <strong>
+                              {amt >= 0 ? "+" : "-"}Rs {Math.abs(amt).toFixed(2)}
+                            </strong>
+                            <small>Bal: Rs {Number(tx.balance_after_inr).toFixed(2)}</small>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
+
+      {/* Adjust Wallet Modal */}
+      {adjustTarget && (
+        <div className="overlay rebalance-overlay" onMouseDown={() => setAdjustTarget(null)}>
+          <section className="rebalance-modal" onMouseDown={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="icon-btn close-modal"
+              onClick={() => setAdjustTarget(null)}
+            >
+              <Icon name="close" />
+            </button>
+            <p className="eyebrow">WALLET AUDIT ADJUSTMENT</p>
+            <h2>Adjust Wallet: {adjustTarget.full_name}</h2>
+            <p className="modal-sub">
+              Current Balance: Rs {Number(adjustTarget.wallet_balance_inr).toFixed(2)}
+            </p>
+            <form className="fb-form" onSubmit={handleSaveWalletAdjustment}>
+              <div className="pv-form-grid">
+                <label>
+                  <span>AMOUNT (RS, USE NEGATIVE TO DEBIT)</span>
+                  <input
+                    type="number"
+                    min={-5000}
+                    max={10000}
+                    value={adjustAmount}
+                    onChange={(e) => setAdjustAmount(Number(e.target.value))}
+                    required
+                  />
+                </label>
+                <label>
+                  <span>REASON</span>
+                  <input
+                    required
+                    minLength={3}
+                    value={adjustReason}
+                    onChange={(e) => setAdjustReason(e.target.value)}
+                    placeholder="e.g. Manual security bonus or penalty refund"
+                  />
+                </label>
+              </div>
+              <div className="fb-actions">
+                <Button variant="secondary" onClick={() => setAdjustTarget(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit">Review Adjustment</Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
 
       {/* Edit Ride Modal */}
       {editingTrip && (

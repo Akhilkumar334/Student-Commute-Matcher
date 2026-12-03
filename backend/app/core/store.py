@@ -41,6 +41,15 @@ class StoreProtocol(Protocol):
     async def set_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> dict[str, Any]: ...
     async def update_doc(self, collection: str, doc_id: str, fields: dict[str, Any]) -> dict[str, Any]: ...
     async def delete_doc(self, collection: str, doc_id: str) -> None: ...
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]: ...
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]: ...
     async def query_where(
         self,
@@ -129,6 +138,61 @@ class FirestoreStore:
             lambda: self._client.collection(collection).document(doc_id).delete()
         )
 
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            user_ref = self._client.collection("users").document(user_id)
+            ledger_ref = self._client.collection("wallet_transactions").document(tx_doc["id"])
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                snap = user_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User account not found",
+                    )
+                user_data = snap.to_dict() or {}
+                cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+                cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+                new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+                new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+                if require_non_negative and new_bal < Decimal("0.00"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Insufficient wallet balance for this debit",
+                    )
+                transaction.update(
+                    user_ref,
+                    {
+                        "wallet_balance_inr": str(new_bal),
+                        "pending_dues_inr": str(new_dues),
+                    },
+                )
+                ledger_payload = {
+                    **tx_doc,
+                    "balance_after_inr": str(new_bal),
+                }
+                transaction.set(ledger_ref, ledger_payload)
+                return {**user_data, "wallet_balance_inr": str(new_bal), "pending_dues_inr": str(new_dues), "id": snap.id}
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
+
     async def set_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> dict[str, Any]:
         payload = {**data, "id": doc_id}
         await asyncio.to_thread(
@@ -151,6 +215,61 @@ class FirestoreStore:
         await asyncio.to_thread(
             lambda: self._client.collection(collection).document(doc_id).delete()
         )
+
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            user_ref = self._client.collection("users").document(user_id)
+            ledger_ref = self._client.collection("wallet_transactions").document(tx_doc["id"])
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                snap = user_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User account not found",
+                    )
+                user_data = snap.to_dict() or {}
+                cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+                cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+                new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+                new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+                if require_non_negative and new_bal < Decimal("0.00"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Insufficient wallet balance for this debit",
+                    )
+                transaction.update(
+                    user_ref,
+                    {
+                        "wallet_balance_inr": str(new_bal),
+                        "pending_dues_inr": str(new_dues),
+                    },
+                )
+                ledger_payload = {
+                    **tx_doc,
+                    "balance_after_inr": str(new_bal),
+                }
+                transaction.set(ledger_ref, ledger_payload)
+                return {**user_data, "wallet_balance_inr": str(new_bal), "pending_dues_inr": str(new_dues), "id": snap.id}
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
 
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]:
         return await self.query_where(collection, filters=[(field, "==", value)])
@@ -249,6 +368,61 @@ class FirestoreStore:
             lambda: self._client.collection(collection).document(doc_id).delete()
         )
 
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            user_ref = self._client.collection("users").document(user_id)
+            ledger_ref = self._client.collection("wallet_transactions").document(tx_doc["id"])
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                snap = user_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User account not found",
+                    )
+                user_data = snap.to_dict() or {}
+                cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+                cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+                new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+                new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+                if require_non_negative and new_bal < Decimal("0.00"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Insufficient wallet balance for this debit",
+                    )
+                transaction.update(
+                    user_ref,
+                    {
+                        "wallet_balance_inr": str(new_bal),
+                        "pending_dues_inr": str(new_dues),
+                    },
+                )
+                ledger_payload = {
+                    **tx_doc,
+                    "balance_after_inr": str(new_bal),
+                }
+                transaction.set(ledger_ref, ledger_payload)
+                return {**user_data, "wallet_balance_inr": str(new_bal), "pending_dues_inr": str(new_dues), "id": snap.id}
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
+
     async def list_all(self, collection: str) -> list[dict[str, Any]]:
         def _run() -> list[dict[str, Any]]:
             snaps = self._client.collection(collection).stream()
@@ -265,6 +439,61 @@ class FirestoreStore:
         await asyncio.to_thread(
             lambda: self._client.collection(collection).document(doc_id).delete()
         )
+
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            user_ref = self._client.collection("users").document(user_id)
+            ledger_ref = self._client.collection("wallet_transactions").document(tx_doc["id"])
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                snap = user_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User account not found",
+                    )
+                user_data = snap.to_dict() or {}
+                cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+                cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+                new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+                new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+                if require_non_negative and new_bal < Decimal("0.00"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Insufficient wallet balance for this debit",
+                    )
+                transaction.update(
+                    user_ref,
+                    {
+                        "wallet_balance_inr": str(new_bal),
+                        "pending_dues_inr": str(new_dues),
+                    },
+                )
+                ledger_payload = {
+                    **tx_doc,
+                    "balance_after_inr": str(new_bal),
+                }
+                transaction.set(ledger_ref, ledger_payload)
+                return {**user_data, "wallet_balance_inr": str(new_bal), "pending_dues_inr": str(new_dues), "id": snap.id}
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
 
     async def create_ride_request_tx(
         self,
@@ -336,6 +565,61 @@ class FirestoreStore:
             lambda: self._client.collection(collection).document(doc_id).delete()
         )
 
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            user_ref = self._client.collection("users").document(user_id)
+            ledger_ref = self._client.collection("wallet_transactions").document(tx_doc["id"])
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                snap = user_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User account not found",
+                    )
+                user_data = snap.to_dict() or {}
+                cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+                cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+                new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+                new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+                if require_non_negative and new_bal < Decimal("0.00"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Insufficient wallet balance for this debit",
+                    )
+                transaction.update(
+                    user_ref,
+                    {
+                        "wallet_balance_inr": str(new_bal),
+                        "pending_dues_inr": str(new_dues),
+                    },
+                )
+                ledger_payload = {
+                    **tx_doc,
+                    "balance_after_inr": str(new_bal),
+                }
+                transaction.set(ledger_ref, ledger_payload)
+                return {**user_data, "wallet_balance_inr": str(new_bal), "pending_dues_inr": str(new_dues), "id": snap.id}
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
+
     async def accept_ride_request_tx(
         self,
         *,
@@ -390,6 +674,61 @@ class FirestoreStore:
         await asyncio.to_thread(
             lambda: self._client.collection(collection).document(doc_id).delete()
         )
+
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        def _run() -> dict[str, Any]:
+            tx = self._client.transaction()
+            user_ref = self._client.collection("users").document(user_id)
+            ledger_ref = self._client.collection("wallet_transactions").document(tx_doc["id"])
+
+            @firestore.transactional
+            def _in_tx(transaction):
+                snap = user_ref.get(transaction=transaction)
+                if not snap.exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User account not found",
+                    )
+                user_data = snap.to_dict() or {}
+                cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+                cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+                new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+                new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+                if require_non_negative and new_bal < Decimal("0.00"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Insufficient wallet balance for this debit",
+                    )
+                transaction.update(
+                    user_ref,
+                    {
+                        "wallet_balance_inr": str(new_bal),
+                        "pending_dues_inr": str(new_dues),
+                    },
+                )
+                ledger_payload = {
+                    **tx_doc,
+                    "balance_after_inr": str(new_bal),
+                }
+                transaction.set(ledger_ref, ledger_payload)
+                return {**user_data, "wallet_balance_inr": str(new_bal), "pending_dues_inr": str(new_dues), "id": snap.id}
+
+            return _in_tx(tx)
+
+        return await asyncio.to_thread(_run)
 
     async def decline_ride_request_tx(
         self,
@@ -728,6 +1067,42 @@ class MemoryStore:
 
     async def delete_doc(self, collection: str, doc_id: str) -> None:
         self._data.setdefault(collection, {}).pop(doc_id, None)
+
+    async def adjust_wallet_tx(
+        self,
+        *,
+        user_id: str,
+        delta_balance_inr: float = 0.0,
+        delta_pending_dues_inr: float = 0.0,
+        tx_doc: dict[str, Any],
+        require_non_negative: bool = False,
+    ) -> dict[str, Any]:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        def _q(val: Decimal) -> Decimal:
+            return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        async with self._lock:
+            user_data = self._data.get("users", {}).get(user_id)
+            if user_data is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User account not found")
+            cur_bal = Decimal(str(user_data.get("wallet_balance_inr", "0.00")))
+            cur_dues = Decimal(str(user_data.get("pending_dues_inr", "0.00")))
+            new_bal = _q(cur_bal + Decimal(str(delta_balance_inr)))
+            new_dues = max(Decimal("0.00"), _q(cur_dues + Decimal(str(delta_pending_dues_inr))))
+            if require_non_negative and new_bal < Decimal("0.00"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Insufficient wallet balance for this debit",
+                )
+            user_data["wallet_balance_inr"] = str(new_bal)
+            user_data["pending_dues_inr"] = str(new_dues)
+            ledger_payload = {
+                **copy.deepcopy(tx_doc),
+                "balance_after_inr": str(new_bal),
+            }
+            self._data.setdefault("wallet_transactions", {})[ledger_payload["id"]] = ledger_payload
+            return copy.deepcopy(user_data)
 
     async def query_eq(self, collection: str, field: str, value: Any) -> list[dict[str, Any]]:
         bucket = self._data.get(collection, {})

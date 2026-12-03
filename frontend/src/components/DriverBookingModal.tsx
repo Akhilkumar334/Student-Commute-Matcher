@@ -227,6 +227,30 @@ export default function DriverBookingModal({
               </div>
 
               <div className="booking-fare-rows">
+                {match.pricing_breakdown && (
+                  <>
+                    <div>
+                      <span>
+                        Dynamic Pricing ({match.vehicle_type.toUpperCase()} ·{" "}
+                        {match.pricing_breakdown.distance_km} km)
+                      </span>
+                      <span>
+                        Rs {match.pricing_breakdown.base_fare_inr} base + Rs{" "}
+                        {match.pricing_breakdown.per_km_rate_inr}/km
+                      </span>
+                    </div>
+                    <div>
+                      <span>
+                        Terrain ({match.pricing_breakdown.terrain_type.replace("_", " ")}) · Weather (
+                        {match.pricing_breakdown.weather_condition.replace("_", " ")})
+                      </span>
+                      <span>
+                        ×{match.pricing_breakdown.terrain_multiplier} · ×
+                        {match.pricing_breakdown.weather_multiplier}
+                      </span>
+                    </div>
+                  </>
+                )}
                 <div>
                   <span>Fare per seat</span>
                   <span>₹{Math.round(farePerSeat)}</span>
@@ -240,6 +264,10 @@ export default function DriverBookingModal({
                   <strong>₹{Math.round(totalFare)}</strong>
                 </div>
               </div>
+              <p className="booking-cancel-policy">
+                Cancellation Policy: Cancelling within 15 min of departure or after 2.5+ km
+                traveled incurs a convenience fee (Rs 25 or 20% of fare).
+              </p>
             </div>
 
             <div className="fb-actions" style={{ marginTop: "16px" }}>

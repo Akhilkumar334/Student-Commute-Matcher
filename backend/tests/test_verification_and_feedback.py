@@ -133,7 +133,33 @@ async def test_profile_and_local_verification_uploads_and_admin_approval(
     assert verify_stu.status_code == 200
     assert verify_stu.json()["student_verification_status"] == "verified"
 
-    # 6. Verified driver can now publish a ride
+    # 6. Verified driver needs >= Rs 200 in Security Wallet before publishing a ride
+    no_deposit = await client.post(
+        "/api/v1/trips",
+        headers=NEW_DRIVER_HEADERS,
+        json={
+            "origin_name": "Palampur",
+            "origin_landmark": "Bus Stand",
+            "destination_name": "RBU Campus",
+            "destination_gate": "Main Gate",
+            "departure_at": departure,
+            "vehicle_type": "car",
+            "total_seats": 2,
+            "max_detour_km": 2.0,
+            "pickup_flexibility_min": 10,
+            "has_ac": True,
+        },
+    )
+    assert no_deposit.status_code == 402
+
+    topup_resp = await client.post(
+        "/api/v1/wallet/topup",
+        headers=NEW_DRIVER_HEADERS,
+        json={"amount_inr": 250, "payment_method": "upi"},
+    )
+    assert topup_resp.status_code == 200
+    assert topup_resp.json()["is_security_met"] is True
+
     allowed_resp = await client.post(
         "/api/v1/trips",
         headers=NEW_DRIVER_HEADERS,
@@ -350,8 +376,21 @@ async def test_ride_pricing_and_authenticated_driver_profile(client: AsyncClient
         headers=ADMIN_HEADERS,
         json={"decision": "verified"},
     )
+    await client.post(
+        "/api/v1/wallet/topup",
+        headers=NEW_DRIVER_HEADERS,
+        json={"amount_inr": 300, "payment_method": "upi"},
+    )
 
-    # Publish ride with custom fare ₹85
+    quote_resp = await client.post(
+        "/api/v1/pricing/quote",
+        headers=NEW_DRIVER_HEADERS,
+        json={"vehicle_type": "car", "has_ac": True},
+    )
+    assert quote_resp.status_code == 200
+    chosen_fare = float(quote_resp.json()["max_allowed_fare_inr"])
+
+    # Publish ride with custom fare within allowed +/-20% band
     departure = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
     trip_resp = await client.post(
         "/api/v1/trips",
@@ -367,14 +406,14 @@ async def test_ride_pricing_and_authenticated_driver_profile(client: AsyncClient
             "max_detour_km": 2.0,
             "pickup_flexibility_min": 10,
             "has_ac": True,
-            "fare_inr": 85,
+            "fare_inr": chosen_fare,
         },
     )
     assert trip_resp.status_code == 201
     trip_data = trip_resp.json()
-    assert float(trip_data["fare_inr"]) == 85.0
+    assert float(trip_data["fare_inr"]) == chosen_fare
 
-    # Passenger searches matches and sees fare_inr = 85
+    # Passenger searches matches and sees chosen_fare
     search_resp = await client.get(
         "/api/v1/matches/search",
         params={"origin": "Palampur", "destination": "RBU Campus", "departure_at": departure},
@@ -383,7 +422,7 @@ async def test_ride_pricing_and_authenticated_driver_profile(client: AsyncClient
     assert search_resp.status_code == 200
     found = [m for m in search_resp.json() if m["trip_id"] == trip_data["id"]]
     assert len(found) == 1
-    assert float(found[0]["fare_inr"]) == 85.0
+    assert float(found[0]["fare_inr"]) == chosen_fare
 
     # Authenticated passenger inspects driver's full profile before booking
     auth_profile = await client.get(
@@ -397,7 +436,7 @@ async def test_ride_pricing_and_authenticated_driver_profile(client: AsyncClient
     assert len(prof["vehicles"]) == 1
     assert prof["vehicles"][0]["registration_number"] == "HP 37 C 9012"
 
-    # Passenger books 2 seats -> total_fare_inr = 170.00
+    # Passenger books 2 seats -> total_fare_inr = 2 * chosen_fare
     book_resp = await client.post(
         "/api/v1/ride-requests",
         headers=ADMIN_HEADERS,
@@ -409,8 +448,8 @@ async def test_ride_pricing_and_authenticated_driver_profile(client: AsyncClient
         },
     )
     assert book_resp.status_code == 201
-    assert float(book_resp.json()["fare_inr"]) == 85.0
-    assert float(book_resp.json()["total_fare_inr"]) == 170.0
+    assert float(book_resp.json()["fare_inr"]) == chosen_fare
+    assert float(book_resp.json()["total_fare_inr"]) == chosen_fare * 2
 
 
 @pytest.mark.asyncio
@@ -462,6 +501,11 @@ async def test_admin_dashboard_crud_overview_bookings_and_feedback(
         headers=ADMIN_HEADERS,
         json={"decision": "verified"},
     )
+    await client.post(
+        "/api/v1/wallet/topup",
+        headers=NEW_DRIVER_HEADERS,
+        json={"amount_inr": 300, "payment_method": "upi"},
+    )
 
     departure = (datetime.now(UTC) + timedelta(hours=4)).isoformat()
     trip_resp = await client.post(
@@ -478,7 +522,6 @@ async def test_admin_dashboard_crud_overview_bookings_and_feedback(
             "max_detour_km": 2.0,
             "pickup_flexibility_min": 10,
             "has_ac": True,
-            "fare_inr": 60,
         },
     )
     assert trip_resp.status_code == 201
@@ -610,3 +653,180 @@ async def test_vercel_firestore_document_fallback_and_admin_notification(
     assert notif_resp.status_code == 200
     titles = [item["title"] for item in notif_resp.json()]
     assert "Student ID approved" in titles
+
+
+@pytest.mark.asyncio
+async def test_dynamic_pricing_and_wallet_cancellation_fees(client: AsyncClient) -> None:
+    # 1. Compare Bike vs Car pricing across Terrain & Weather multipliers
+    bike_clear = await client.post(
+        "/api/v1/pricing/quote",
+        json={
+            "vehicle_type": "bike",
+            "has_ac": False,
+            "terrain_override": "plain",
+            "weather_override": "clear",
+        },
+    )
+    car_storm = await client.post(
+        "/api/v1/pricing/quote",
+        json={
+            "vehicle_type": "car",
+            "has_ac": True,
+            "terrain_override": "steep_mountain",
+            "weather_override": "heavy_rain",
+        },
+    )
+    assert bike_clear.status_code == 200
+    assert car_storm.status_code == 200
+    assert float(car_storm.json()["recommended_fare_inr"]) > float(
+        bike_clear.json()["recommended_fare_inr"]
+    )
+    assert float(car_storm.json()["terrain_multiplier"]) == 1.45
+    assert float(car_storm.json()["weather_multiplier"]) == 1.40
+
+    # 2. Verify driver and fund security wallet (Rs 300)
+    drv_session = await client.post("/api/v1/auth/session", headers=NEW_DRIVER_HEADERS, json={})
+    driver_id = drv_session.json()["id"]
+    await client.post(
+        f"/api/v1/admin/users/{driver_id}/verify-student",
+        headers=ADMIN_HEADERS,
+        json={"decision": "verified"},
+    )
+    await client.post(
+        f"/api/v1/admin/users/{driver_id}/verify-driver",
+        headers=ADMIN_HEADERS,
+        json={"decision": "verified"},
+    )
+    await client.post(
+        "/api/v1/wallet/topup",
+        headers=NEW_DRIVER_HEADERS,
+        json={"amount_inr": 300, "payment_method": "upi"},
+    )
+
+    # Fare outside +/-20% band is rejected with 422
+    departure = (datetime.now(UTC) + timedelta(hours=4)).isoformat()
+    bad_fare_resp = await client.post(
+        "/api/v1/trips",
+        headers=NEW_DRIVER_HEADERS,
+        json={
+            "origin_name": "Palampur",
+            "destination_name": "RBU Campus",
+            "departure_at": departure,
+            "vehicle_type": "bike",
+            "total_seats": 1,
+            "has_ac": False,
+            "fare_inr": 999,
+        },
+    )
+    assert bad_fare_resp.status_code == 422
+
+    # Valid bike ride published with weather/terrain breakdown
+    bike_trip = await client.post(
+        "/api/v1/trips",
+        headers=NEW_DRIVER_HEADERS,
+        json={
+            "origin_name": "Palampur",
+            "destination_name": "RBU Campus",
+            "departure_at": departure,
+            "vehicle_type": "bike",
+            "total_seats": 1,
+            "has_ac": False,
+            "terrain_override": "hilly",
+            "weather_override": "rain",
+        },
+    )
+    assert bike_trip.status_code == 201
+    trip_id = bike_trip.json()["id"]
+    assert bike_trip.json()["pricing_breakdown"]["weather_condition"] == "rain"
+
+    # Passenger books and driver confirms
+    pax_headers = {"Authorization": "Bearer dev:google:pax.wallet@rbu.ac.in"}
+    await client.post("/api/v1/auth/session", headers=pax_headers, json={})
+    req_resp = await client.post(
+        "/api/v1/ride-requests",
+        headers=pax_headers,
+        json={"trip_id": trip_id, "pickup_name": "Palampur", "dropoff_name": "RBU Campus"},
+    )
+    assert req_resp.status_code == 201
+    req_id = req_resp.json()["id"]
+    await client.post(f"/api/v1/ride-requests/{req_id}/accept", headers=NEW_DRIVER_HEADERS)
+
+    # 3. Before 2.5 km traveled & >15 min before departure -> preview shows no convenience fee
+    early_prev = await client.get(
+        "/api/v1/wallet/cancellation-preview",
+        params={"trip_id": trip_id, "request_id": req_id},
+        headers=pax_headers,
+    )
+    assert early_prev.status_code == 200
+    assert early_prev.json()["will_charge_fee"] is False
+
+    # 4. Driver logs 3.0 km traveled (>= 2.5 km threshold) -> preview shows fee!
+    prog_resp = await client.post(
+        f"/api/v1/trips/{trip_id}/progress",
+        headers=NEW_DRIVER_HEADERS,
+        json={"distance_traveled_km": 3.0},
+    )
+    assert prog_resp.status_code == 200
+    assert prog_resp.json()["status"] == "active"
+
+    late_prev = await client.get(
+        "/api/v1/wallet/cancellation-preview",
+        params={"trip_id": trip_id, "request_id": req_id},
+        headers=NEW_DRIVER_HEADERS,
+    )
+    assert late_prev.status_code == 200
+    assert late_prev.json()["will_charge_fee"] is True
+    expected_fee = float(late_prev.json()["fee_inr"])
+    assert expected_fee >= 25.0
+
+    # Driver cancels trip after >= 2.5 km traveled -> convenience fee deducted from driver wallet
+    cancel_trip = await client.post(f"/api/v1/trips/{trip_id}/cancel", headers=NEW_DRIVER_HEADERS)
+    assert cancel_trip.status_code == 200
+
+    wallet_after = await client.get("/api/v1/wallet/me", headers=NEW_DRIVER_HEADERS)
+    assert wallet_after.status_code == 200
+    assert float(wallet_after.json()["wallet_balance_inr"]) == pytest.approx(300.0 - expected_fee, abs=0.05)
+    assert any(
+        tx["type"] == "cancellation_fee_debit" for tx in wallet_after.json()["transactions"]
+    )
+
+    # 5. Now test passenger late cancellation -> passenger due + 80% driver compensation
+    car_trip = await client.post(
+        "/api/v1/trips",
+        headers=NEW_DRIVER_HEADERS,
+        json={
+            "origin_name": "Palampur",
+            "destination_name": "RBU Campus",
+            "departure_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+            "vehicle_type": "car",
+            "total_seats": 2,
+            "has_ac": True,
+        },
+    )
+    assert car_trip.status_code == 201
+    car_trip_id = car_trip.json()["id"]
+
+    req2 = await client.post(
+        "/api/v1/ride-requests",
+        headers=pax_headers,
+        json={"trip_id": car_trip_id, "pickup_name": "Palampur", "dropoff_name": "RBU Campus"},
+    )
+    req2_id = req2.json()["id"]
+    await client.post(f"/api/v1/ride-requests/{req2_id}/accept", headers=NEW_DRIVER_HEADERS)
+
+    pax_cancel = await client.post(f"/api/v1/ride-requests/{req2_id}/cancel", headers=pax_headers)
+    assert pax_cancel.status_code == 200
+    pax_wallet = await client.get("/api/v1/wallet/me", headers=pax_headers)
+    assert float(pax_wallet.json()["pending_dues_inr"]) >= 25.0
+
+    # Admin wallet directory shows wallets & fees
+    adm_wallets = await client.get("/api/v1/admin/wallets", headers=ADMIN_HEADERS)
+    assert adm_wallets.status_code == 200
+    assert float(adm_wallets.json()["total_convenience_fees_inr"]) >= 50.0
+
+    adj_resp = await client.post(
+        f"/api/v1/admin/wallets/{driver_id}/adjust",
+        headers=ADMIN_HEADERS,
+        json={"amount_inr": 50, "reason": "Goodwill compensation verification"},
+    )
+    assert adj_resp.status_code == 200

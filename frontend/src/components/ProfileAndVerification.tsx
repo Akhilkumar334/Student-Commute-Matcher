@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { API_ORIGIN, api } from "../api/client";
 import type { FeedbackOut, UserOut } from "../types/api";
 import { Button, Icon } from "./ui";
+import WalletPanel from "./WalletPanel";
 
 interface ProfileAndVerificationProps {
   user: UserOut;
@@ -45,9 +46,9 @@ export default function ProfileAndVerification({
   onNotify,
   onSignOut,
 }: ProfileAndVerificationProps) {
-  const [section, setSection] = useState<"personal" | "student" | "driver" | "reviews">(
-    "personal"
-  );
+  const [section, setSection] = useState<
+    "personal" | "student" | "driver" | "wallet" | "reviews"
+  >("personal");
 
   // Personal info state
   const [fullName, setFullName] = useState(user.full_name);
@@ -334,6 +335,13 @@ export default function ProfileAndVerification({
           <span className={`tab-status-dot ${user.driver_verification_status}`}>
             {statusLabel(user.driver_verification_status)}
           </span>
+        </button>
+        <button
+          type="button"
+          className={section === "wallet" ? "active" : ""}
+          onClick={() => setSection("wallet")}
+        >
+          Security Wallet <span>Rs {Number(user.wallet_balance_inr ?? 0).toFixed(0)}</span>
         </button>
         <button
           type="button"
@@ -663,7 +671,17 @@ export default function ProfileAndVerification({
         </form>
       )}
 
-      {/* Section 4: Driver Ratings & Feedback */}
+      {/* Section 4: Virtual Security Wallet */}
+      {section === "wallet" && (
+        <WalletPanel
+          user={user}
+          backendConnected={backendConnected}
+          onUserUpdated={onUserUpdated}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Section 5: Driver Ratings & Feedback */}
       {section === "reviews" && (
         <section className="pv-card">
           <div className="pv-card-head">

@@ -165,6 +165,8 @@ async def get_or_create_user_from_identity(
             "negative_report_count": 0,
             "rating_avg": 0.0,
             "rating_count": 0,
+            "wallet_balance_inr": "0.00",
+            "pending_dues_inr": "0.00",
             "auth_provider": identity.provider,
             "avatar_tone": "green",
             "shared_trips_count": 0,
