@@ -1,0 +1,10 @@
+{
+  "description": "Helps students match routes, share campus rides, manage changing trips, and track savings on travel costs, fuel, and CO₂ emissions.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
