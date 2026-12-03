@@ -126,6 +126,7 @@ export const api = {
     department?: string;
     academic_year?: string;
     bio?: string;
+    profession?: string;
   }) => {
     const updated = await apiFetch<UserOut>("/users/me", {
       method: "PATCH",
