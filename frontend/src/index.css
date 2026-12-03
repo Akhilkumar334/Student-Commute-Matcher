@@ -819,6 +819,12 @@ h1,h2,h3,p { margin-top: 0; }
 
 .planner-map {
   min-height: 424px;
+  isolation: isolate;
+  z-index: 1;
+}
+
+.sticky-map {
+  isolation: isolate;
 }
 
 .cx-map-wrap {
@@ -2094,5 +2100,119 @@ h1,h2,h3,p { margin-top: 0; }
 
   .request-seats-left {
     margin-left: 0;
+  }
+}
+
+/* Home Recommended Rides Section */
+.recommended-section {
+  margin: 28px 0 18px;
+}
+
+.recommended-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.recommended-head h2 {
+  font-size: 23px;
+  letter-spacing: -0.7px;
+  margin: 0;
+}
+
+.recommended-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.rec-card {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.rec-card:hover {
+  transform: translateY(-2px);
+  border-color: #afc2b8;
+  box-shadow: var(--shadow-small);
+}
+
+.rec-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rec-card .mini-route {
+  margin: 0;
+}
+
+.rec-card-meta {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.rec-card-meta span {
+  display: flex;
+  flex-direction: column;
+}
+
+.rec-card-meta small {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: var(--soft);
+}
+
+.rec-card-meta strong {
+  font-size: 12px;
+  margin-top: 2px;
+  color: var(--ink);
+}
+
+.rec-card-meta strong.rec-save {
+  color: var(--brand);
+}
+
+.rec-card-actions {
+  margin-top: auto;
+  display: flex;
+}
+
+.rec-card-actions .btn {
+  width: 100%;
+  min-height: 38px;
+  font-size: 12px;
+}
+
+@media (max-width: 1000px) {
+  .recommended-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .recommended-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .recommended-head h2 {
+    font-size: 19px;
+  }
+
+  .recommended-grid {
+    grid-template-columns: 1fr;
   }
 }

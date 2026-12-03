@@ -7,10 +7,7 @@ import CampusMap, {
   type MapLocation,
 } from "./components/CampusMap";
 import LocationSearchInput from "./components/LocationSearchInput";
-import {
-  ProviderDashboardSection,
-  RideRequestsPage,
-} from "./components/ProviderRequests";
+import { RideRequestsPage } from "./components/ProviderRequests";
 import { Button, Icon, MatchRing, type IconName } from "./components/ui";
 import { getStoredToken, logoutSession } from "./lib/firebase";
 import type {
@@ -486,10 +483,10 @@ function Home({
   onChangeDropoff,
   departureTime,
   onChangeDepartureTime,
-  offeredRides,
-  rideRequests,
-  onAcceptRequest,
-  onRejectRequest,
+  matches,
+  onRequestRide,
+  requestingTripId,
+  requestedTripIds,
 }: {
   setActive: (id: string) => void;
   openOffer: () => void;
@@ -501,10 +498,10 @@ function Home({
   onChangeDropoff: (loc: MapLocation) => void;
   departureTime: string;
   onChangeDepartureTime: (t: string) => void;
-  offeredRides: OfferedRide[];
-  rideRequests: RideRequest[];
-  onAcceptRequest: (id: string) => void;
-  onRejectRequest: (id: string) => void;
+  matches: MatchCardOut[];
+  onRequestRide: (match: MatchCardOut) => void;
+  requestingTripId: string | null;
+  requestedTripIds: Set<string>;
 }) {
   const [editingTime, setEditingTime] = useState(false);
 
@@ -621,16 +618,84 @@ function Home({
         </div>
       </section>
 
-      <ImpactStrip dashboard={dashboard} />
+      <section className="recommended-section" aria-label="Recommended rides">
+        <div className="recommended-head">
+          <div>
+            <p className="eyebrow">RECOMMENDED FOR YOUR ROUTE</p>
+            <h2>
+              Available rides from {pickup.name} to {dropoff.name}
+            </h2>
+          </div>
+          <Button variant="secondary" icon="arrow" onClick={() => setActive("find")}>
+            View all ({matches.length})
+          </Button>
+        </div>
+        <div className="recommended-grid">
+          {matches.slice(0, 3).map((match) => {
+            const isRequested = requestedTripIds.has(match.trip_id);
+            const isRequesting = requestingTripId === match.trip_id;
+            return (
+              <article className="rec-card" key={match.trip_id}>
+                <div className="rec-card-top">
+                  <div className={`avatar ${match.driver.avatar_tone}`}>
+                    {match.driver.initials}
+                    {match.driver.is_verified && (
+                      <span>
+                        <Icon name="shield" size={10} />
+                      </span>
+                    )}
+                  </div>
+                  <div className="person">
+                    <h3>{match.driver.full_name}</h3>
+                    <p>
+                      {match.departure_label} <span>• {match.available_seats} seats left</span>
+                    </p>
+                  </div>
+                  <MatchRing value={match.match_score} small />
+                </div>
+                <div className="mini-route">
+                  <span></span>
+                  <strong>{pickup.name}</strong>
+                  <i></i>
+                  <Icon name="car" size={16} />
+                  <i></i>
+                  <span></span>
+                  <strong>{dropoff.name}</strong>
+                </div>
+                <div className="rec-card-meta">
+                  <span>
+                    <small>DETOUR</small>
+                    <strong>+{match.detour_km.toFixed(1)} km</strong>
+                  </span>
+                  <span>
+                    <small>OVERLAP</small>
+                    <strong>{match.route_overlap_pct}%</strong>
+                  </span>
+                  <span>
+                    <small>YOU SAVE</small>
+                    <strong className="rec-save">₹{formatInr(match.estimated_saving_inr)}</strong>
+                  </span>
+                </div>
+                <div className="rec-card-actions">
+                  <Button
+                    variant={isRequested ? "secondary" : "primary"}
+                    disabled={isRequested || isRequesting}
+                    onClick={() => onRequestRide(match)}
+                  >
+                    {isRequested
+                      ? "Requested"
+                      : isRequesting
+                      ? "Sending..."
+                      : "Request Ride"}
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
 
-      <ProviderDashboardSection
-        offeredRides={offeredRides}
-        requests={rideRequests}
-        onAccept={onAcceptRequest}
-        onReject={onRejectRequest}
-        onManageAll={() => setActive("requests")}
-        onOpenOffer={openOffer}
-      />
+      <ImpactStrip dashboard={dashboard} />
 
       <section className="next-section next-section-spaced">
         <div>
@@ -2615,10 +2680,10 @@ export default function App() {
           onChangeDropoff={setDropoff}
           departureTime={searchTime}
           onChangeDepartureTime={setSearchTime}
-          offeredRides={offeredRides}
-          rideRequests={rideRequests}
-          onAcceptRequest={(id) => void handleAcceptRequest(id)}
-          onRejectRequest={(id) => void handleRejectRequest(id)}
+          matches={matches}
+          onRequestRide={(m) => void handleRequestRide(m)}
+          requestingTripId={requestingTripId}
+          requestedTripIds={requestedTripIds}
         />
       )}
       {active === "find" && (
