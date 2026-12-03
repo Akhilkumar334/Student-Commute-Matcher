@@ -40,7 +40,22 @@ async def create_trip(
     driver: dict[str, Any],
     payload: TripCreate,
 ) -> dict[str, Any]:
-    """Publish a new commute trip offered by a student driver."""
+    """Publish a new commute trip offered by a verified, active student driver."""
+    if driver.get("is_banned"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your driver account has been permanently banned by an administrator.",
+        )
+    if driver.get("is_suspended"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your driver account is currently suspended pending admin review.",
+        )
+    if driver.get("driver_verification_status", "unverified") != "verified":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only verified drivers can offer rides. Submit your driving licence and vehicle documents for verification.",
+        )
     distance_km = round(
         max(3.5, haversine_km(payload.origin_lat, payload.origin_lng, payload.dest_lat, payload.dest_lng)),
         1,

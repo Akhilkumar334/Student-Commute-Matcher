@@ -2,7 +2,18 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, health, impact, matches, rebalance, requests, trips, users
+from app.api.v1 import (
+    admin,
+    auth,
+    feedback,
+    health,
+    impact,
+    matches,
+    rebalance,
+    requests,
+    trips,
+    users,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -13,3 +24,5 @@ api_router.include_router(trips.router)
 api_router.include_router(requests.router)
 api_router.include_router(rebalance.router)
 api_router.include_router(impact.router)
+api_router.include_router(feedback.router)
+api_router.include_router(admin.router)

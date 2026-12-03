@@ -2,6 +2,7 @@ export interface VehicleOut {
   id: string;
   vehicle_type: "car" | "bike";
   label: string;
+  registration_number?: string | null;
   total_passenger_capacity: number;
   has_ac: boolean;
   is_default: boolean;
@@ -34,8 +35,59 @@ export interface UserOut {
   auth_provider: string;
   avatar_tone: string;
   shared_trips_count: number;
+  department?: string | null;
+  academic_year?: string | null;
+  bio?: string | null;
+  role?: string;
+  student_id_number?: string | null;
+  student_id_image_path?: string | null;
+  student_verification_status: "unverified" | "pending" | "verified" | "rejected";
+  student_rejection_reason?: string | null;
+  driving_license_number?: string | null;
+  driver_license_image_path?: string | null;
+  vehicle_rc_image_path?: string | null;
+  driver_verification_status: "unverified" | "pending" | "verified" | "rejected";
+  driver_rejection_reason?: string | null;
+  is_suspended: boolean;
+  is_banned: boolean;
+  suspension_reason?: string | null;
+  negative_report_count: number;
+  rating_avg: number;
+  rating_count: number;
   commute_preference: CommutePreferenceOut | null;
   vehicles: VehicleOut[];
+}
+
+export interface FeedbackOut {
+  id: string;
+  trip_id: string;
+  driver_id: string;
+  passenger_id: string;
+  passenger_name: string;
+  passenger_initials: string;
+  rating: number;
+  comment: string;
+  is_negative_report: boolean;
+  report_reason: string | null;
+  created_at: string;
+}
+
+export interface DriverProfileOut {
+  id: string;
+  full_name: string;
+  initials: string;
+  campus_name: string;
+  department: string | null;
+  academic_year: string | null;
+  student_verification_status: string;
+  driver_verification_status: string;
+  is_suspended: boolean;
+  is_banned: boolean;
+  rating_avg: number;
+  rating_count: number;
+  negative_report_count: number;
+  shared_trips_count: number;
+  feedbacks: FeedbackOut[];
 }
 
 export interface DriverSummary {

@@ -1,6 +1,6 @@
 """Smart route matching endpoints."""
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -29,7 +29,13 @@ async def search_commute_matches(
     store: StoreProtocol = Depends(get_store),
 ) -> list[MatchCardOut]:
     """Find and rank compatible shared trips along the student's corridor."""
-    target_dt = departure_at or datetime.combine(datetime.now(UTC).date(), time(8, 0), tzinfo=UTC)
+    if departure_at is None:
+        now = datetime.now(UTC)
+        target_dt = datetime.combine(now.date(), time(8, 0), tzinfo=UTC)
+        if target_dt < now:
+            target_dt = target_dt + timedelta(days=1)
+    else:
+        target_dt = departure_at
     return await search_matches(
         store,
         current_user=current_user,

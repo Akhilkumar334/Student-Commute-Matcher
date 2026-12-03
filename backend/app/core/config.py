@@ -1,6 +1,7 @@
 """Application configuration loaded from .env and .env.local files."""
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+UPLOAD_ROOT = Path("/tmp/uploads") if os.environ.get("VERCEL") else ROOT_DIR / "uploads"
 
 
 class Settings(BaseSettings):

@@ -43,6 +43,10 @@ react(),
           target: process.env.VITE_BACKEND_PROXY_TARGET || 'http://127.0.0.1:8000',
           changeOrigin: true,
         },
+        '/uploads': {
+          target: process.env.VITE_BACKEND_PROXY_TARGET || 'http://127.0.0.1:8000',
+          changeOrigin: true,
+        },
       },
       // Tool files are separate from application source and must not trigger preview updates.
       watch: {

@@ -29,7 +29,18 @@ async def test_search_matches_returns_ranked_trips(client: AsyncClient) -> None:
 async def test_publish_request_accept_and_rebalance_flow(client: AsyncClient) -> None:
     departure = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
 
-    # 1. New driver publishes a 1-seat trip
+    # Verify the new driver via admin before offering a ride
+    drv_session = await client.post("/api/v1/auth/session", headers=DRIVER_HEADERS, json={})
+    assert drv_session.status_code == 200
+    driver_id = drv_session.json()["id"]
+    verify_resp = await client.post(
+        f"/api/v1/admin/users/{driver_id}/verify-driver",
+        headers=ADITYA_HEADERS,
+        json={"decision": "verified"},
+    )
+    assert verify_resp.status_code == 200
+
+    # 1. Verified driver publishes a 1-seat trip
     trip_resp = await client.post(
         "/api/v1/trips",
         headers=DRIVER_HEADERS,

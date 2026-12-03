@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
+import AdminDashboard from "./components/AdminDashboard";
 import AuthScreen from "./components/AuthScreen";
 import CampusMap, {
   PRESET_STOPS,
   haversineRoadKm,
   type MapLocation,
 } from "./components/CampusMap";
+import FeedbackModal from "./components/FeedbackModal";
 import LocationSearchInput from "./components/LocationSearchInput";
-import {
-  ProviderDashboardSection,
-  RideRequestsPage,
-} from "./components/ProviderRequests";
+import ProfileAndVerification from "./components/ProfileAndVerification";
+import { RideRequestsPage } from "./components/ProviderRequests";
 import { Button, Icon, MatchRing, type IconName } from "./components/ui";
 import { getStoredToken, logoutSession } from "./lib/firebase";
 import type {
@@ -67,6 +67,7 @@ const navItems = [
   },
   { id: "trips", label: "My Trips", short: "Trips", icon: "calendar" as IconName },
   { id: "impact", label: "Impact", icon: "leaf" as IconName },
+  { id: "admin", label: "Admin", short: "Admin", icon: "shield" as IconName },
 ];
 
 const DEPARTURE_SLOTS = ["07:45", "08:00", "08:15", "08:30", "09:00"];
@@ -84,6 +85,19 @@ const PREVIEW_USER: UserOut = {
   auth_provider: "preview",
   avatar_tone: "green",
   shared_trips_count: 18,
+  department: "B.Tech CSE",
+  academic_year: "3rd Year",
+  bio: "Daily morning commuter along Palampur - RBU corridor.",
+  role: "admin",
+  student_id_number: "RBU2023CS014",
+  student_verification_status: "verified",
+  driving_license_number: "HP37-20230014821",
+  driver_verification_status: "verified",
+  is_suspended: false,
+  is_banned: false,
+  negative_report_count: 0,
+  rating_avg: 4.8,
+  rating_count: 6,
   commute_preference: null,
   vehicles: [],
 };
@@ -486,10 +500,10 @@ function Home({
   onChangeDropoff,
   departureTime,
   onChangeDepartureTime,
-  offeredRides,
-  rideRequests,
-  onAcceptRequest,
-  onRejectRequest,
+  matches,
+  onRequestRide,
+  requestingTripId,
+  requestedTripIds,
 }: {
   setActive: (id: string) => void;
   openOffer: () => void;
@@ -501,10 +515,10 @@ function Home({
   onChangeDropoff: (loc: MapLocation) => void;
   departureTime: string;
   onChangeDepartureTime: (t: string) => void;
-  offeredRides: OfferedRide[];
-  rideRequests: RideRequest[];
-  onAcceptRequest: (id: string) => void;
-  onRejectRequest: (id: string) => void;
+  matches: MatchCardOut[];
+  onRequestRide: (match: MatchCardOut) => void;
+  requestingTripId: string | null;
+  requestedTripIds: Set<string>;
 }) {
   const [editingTime, setEditingTime] = useState(false);
 
@@ -621,16 +635,84 @@ function Home({
         </div>
       </section>
 
-      <ImpactStrip dashboard={dashboard} />
+      <section className="recommended-section" aria-label="Recommended rides">
+        <div className="recommended-head">
+          <div>
+            <p className="eyebrow">RECOMMENDED FOR YOUR ROUTE</p>
+            <h2>
+              Available rides from {pickup.name} to {dropoff.name}
+            </h2>
+          </div>
+          <Button variant="secondary" icon="arrow" onClick={() => setActive("find")}>
+            View all ({matches.length})
+          </Button>
+        </div>
+        <div className="recommended-grid">
+          {matches.slice(0, 3).map((match) => {
+            const isRequested = requestedTripIds.has(match.trip_id);
+            const isRequesting = requestingTripId === match.trip_id;
+            return (
+              <article className="rec-card" key={match.trip_id}>
+                <div className="rec-card-top">
+                  <div className={`avatar ${match.driver.avatar_tone}`}>
+                    {match.driver.initials}
+                    {match.driver.is_verified && (
+                      <span>
+                        <Icon name="shield" size={10} />
+                      </span>
+                    )}
+                  </div>
+                  <div className="person">
+                    <h3>{match.driver.full_name}</h3>
+                    <p>
+                      {match.departure_label} <span>• {match.available_seats} seats left</span>
+                    </p>
+                  </div>
+                  <MatchRing value={match.match_score} small />
+                </div>
+                <div className="mini-route">
+                  <span></span>
+                  <strong>{pickup.name}</strong>
+                  <i></i>
+                  <Icon name="car" size={16} />
+                  <i></i>
+                  <span></span>
+                  <strong>{dropoff.name}</strong>
+                </div>
+                <div className="rec-card-meta">
+                  <span>
+                    <small>DETOUR</small>
+                    <strong>+{match.detour_km.toFixed(1)} km</strong>
+                  </span>
+                  <span>
+                    <small>OVERLAP</small>
+                    <strong>{match.route_overlap_pct}%</strong>
+                  </span>
+                  <span>
+                    <small>YOU SAVE</small>
+                    <strong className="rec-save">₹{formatInr(match.estimated_saving_inr)}</strong>
+                  </span>
+                </div>
+                <div className="rec-card-actions">
+                  <Button
+                    variant={isRequested ? "secondary" : "primary"}
+                    disabled={isRequested || isRequesting}
+                    onClick={() => onRequestRide(match)}
+                  >
+                    {isRequested
+                      ? "Requested"
+                      : isRequesting
+                      ? "Sending..."
+                      : "Request Ride"}
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
 
-      <ProviderDashboardSection
-        offeredRides={offeredRides}
-        requests={rideRequests}
-        onAccept={onAcceptRequest}
-        onReject={onRejectRequest}
-        onManageAll={() => setActive("requests")}
-        onOpenOffer={openOffer}
-      />
+      <ImpactStrip dashboard={dashboard} />
 
       <section className="next-section next-section-spaced">
         <div>
@@ -998,6 +1080,7 @@ function Trips({
   onManageRequests,
   onCancelTrip,
   onCompleteTrip,
+  onRateTrip,
 }: {
   trips: TripsListResponse | null;
   offeredRides: OfferedRide[];
@@ -1006,6 +1089,7 @@ function Trips({
   onManageRequests: () => void;
   onCancelTrip: (tripId: string) => void;
   onCompleteTrip: (tripId: string) => void;
+  onRateTrip: (trip: TripTimelineItem) => void;
 }) {
   const [tab, setTab] = useState<"upcoming" | "active" | "offered" | "completed">(
     "upcoming"
@@ -1132,6 +1216,10 @@ function Trips({
                 Cancel
               </Button>
             </div>
+          ) : isCompleted && item.role !== "driver" ? (
+            <Button variant="secondary" onClick={() => onRateTrip(item)}>
+              Rate Driver
+            </Button>
           ) : (
             <button
               type="button"
@@ -1468,6 +1556,8 @@ function Impact({
 
 function OfferDrawer({
   close,
+  user,
+  onGoVerify,
   pickup,
   dropoff,
   onChangePickup,
@@ -1475,6 +1565,8 @@ function OfferDrawer({
   onPublish,
 }: {
   close: () => void;
+  user: UserOut;
+  onGoVerify: () => void;
   pickup: MapLocation;
   dropoff: MapLocation;
   onChangePickup: (loc: MapLocation) => void;
@@ -1536,6 +1628,13 @@ function OfferDrawer({
   };
 
   const maxAllowedSeats = vehicleType === "bike" ? 1 : 4;
+  const driverBlockedReason = user.is_banned
+    ? "Your driver account has been permanently banned by an administrator."
+    : user.is_suspended
+      ? "Your driver account is currently suspended pending admin review."
+      : user.driver_verification_status !== "verified"
+        ? "Only verified drivers can offer rides. Submit your driving licence and vehicle details for admin verification."
+        : null;
 
   return (
     <div className="overlay" onMouseDown={close}>
@@ -1554,6 +1653,31 @@ function OfferDrawer({
             <Icon name="close" />
           </button>
         </div>
+        {driverBlockedReason ? (
+          <div className="drawer-body" style={{ display: "grid", placeItems: "center" }}>
+            <div className="cx-empty-matches" style={{ maxWidth: "420px" }}>
+              <p className="eyebrow">DRIVER VERIFICATION REQUIRED</p>
+              <h2 style={{ marginBottom: "10px" }}>Verification needed to offer rides</h2>
+              <p>{driverBlockedReason}</p>
+              <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
+                <Button variant="secondary" onClick={close}>
+                  Close
+                </Button>
+                {!user.is_banned && (
+                  <Button
+                    onClick={() => {
+                      close();
+                      onGoVerify();
+                    }}
+                  >
+                    Go to Driver Verification
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
         <div className="stepper">
           {["Route", "Vehicle", "Preferences", "Review"].map((label, i) => (
             <div className={step >= i + 1 ? "active" : ""} key={label}>
@@ -1815,6 +1939,8 @@ function OfferDrawer({
             {step < 4 ? "Continue" : submitting ? "Publishing..." : "Publish Trip"}
           </Button>
         </div>
+          </>
+        )}
       </aside>
     </div>
   );
@@ -2139,6 +2265,7 @@ export default function App() {
   const [active, setActive] = useState("home");
   const [offerOpen, setOfferOpen] = useState(false);
   const [rebalanceOpen, setRebalanceOpen] = useState(false);
+  const [feedbackTrip, setFeedbackTrip] = useState<TripTimelineItem | null>(null);
   const [toast, setToast] = useState("");
 
   const [dashboard, setDashboard] = useState<HomeDashboardOut | null>(null);
@@ -2544,8 +2671,13 @@ export default function App() {
 
   const handleUpdateProfile = async (payload: {
     full_name: string;
-    home_area: string;
+    email: string;
+    phone: string;
     campus_name: string;
+    home_area: string;
+    department: string;
+    academic_year: string;
+    bio: string;
   }) => {
     if (!backendConnected) {
       const initials = payload.full_name
@@ -2563,6 +2695,19 @@ export default function App() {
     const updated = await api.updateProfile(payload);
     setUser(updated);
     notify("Profile updated");
+  };
+
+  const handleSubmitFeedback = async (payload: {
+    trip_id: string;
+    rating: number;
+    comment: string;
+    is_negative_report: boolean;
+    report_reason?: string;
+  }) => {
+    if (backendConnected) {
+      await api.submitFeedback(payload);
+    }
+    notify("Feedback submitted — thank you for rating your ride");
   };
 
   const navigate = (id: string) => {
@@ -2615,10 +2760,10 @@ export default function App() {
           onChangeDropoff={setDropoff}
           departureTime={searchTime}
           onChangeDepartureTime={setSearchTime}
-          offeredRides={offeredRides}
-          rideRequests={rideRequests}
-          onAcceptRequest={(id) => void handleAcceptRequest(id)}
-          onRejectRequest={(id) => void handleRejectRequest(id)}
+          matches={matches}
+          onRequestRide={(m) => void handleRequestRide(m)}
+          requestingTripId={requestingTripId}
+          requestedTripIds={requestedTripIds}
         />
       )}
       {active === "find" && (
@@ -2661,24 +2806,45 @@ export default function App() {
           onManageRequests={() => setActive("requests")}
           onCancelTrip={(id) => void handleCancelTrip(id)}
           onCompleteTrip={(id) => void handleCompleteTrip(id)}
+          onRateTrip={(trip) => setFeedbackTrip(trip)}
         />
       )}
       {active === "impact" && <Impact impact={impact} community={community} />}
+      {active === "admin" && (
+        <AdminDashboard
+          backendConnected={backendConnected}
+          currentUser={user}
+          onUserUpdated={setUser}
+          onNotify={notify}
+        />
+      )}
       {active === "profile" && (
-        <Profile
+        <ProfileAndVerification
           user={user}
-          onUpdate={handleUpdateProfile}
+          backendConnected={backendConnected}
+          onUpdateProfile={handleUpdateProfile}
+          onUserUpdated={setUser}
+          onNotify={notify}
           onSignOut={() => void handleSignOut()}
         />
       )}
       {offerOpen && (
         <OfferDrawer
           close={() => setOfferOpen(false)}
+          user={user}
+          onGoVerify={() => setActive("profile")}
           pickup={pickup}
           dropoff={dropoff}
           onChangePickup={setPickup}
           onChangeDropoff={setDropoff}
           onPublish={handlePublishTrip}
+        />
+      )}
+      {feedbackTrip && (
+        <FeedbackModal
+          trip={feedbackTrip}
+          onClose={() => setFeedbackTrip(null)}
+          onSubmit={handleSubmitFeedback}
         />
       )}
       {rebalanceOpen && (
