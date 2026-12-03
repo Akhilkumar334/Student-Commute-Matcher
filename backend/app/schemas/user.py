@@ -14,6 +14,7 @@ class VehicleOut(BaseModel):
     id: uuid.UUID
     vehicle_type: str
     label: str
+    registration_number: str | None = None
     total_passenger_capacity: int
     has_ac: bool
     is_default: bool
@@ -22,6 +23,7 @@ class VehicleOut(BaseModel):
 class VehicleCreate(BaseModel):
     vehicle_type: str = Field(pattern="^(car|bike)$")
     label: str = Field(min_length=2, max_length=120)
+    registration_number: str | None = Field(default=None, max_length=40)
     total_passenger_capacity: int = Field(ge=1, le=6)
     has_ac: bool = True
     is_default: bool = True
@@ -72,15 +74,49 @@ class UserOut(BaseModel):
     auth_provider: str
     avatar_tone: str
     shared_trips_count: int
+    department: str | None = None
+    academic_year: str | None = None
+    bio: str | None = None
+    role: str = "user"
+    student_id_number: str | None = None
+    student_id_image_path: str | None = None
+    student_verification_status: str = "unverified"
+    student_rejection_reason: str | None = None
+    driving_license_number: str | None = None
+    driver_license_image_path: str | None = None
+    vehicle_rc_image_path: str | None = None
+    driver_verification_status: str = "unverified"
+    driver_rejection_reason: str | None = None
+    is_suspended: bool = False
+    is_banned: bool = False
+    suspension_reason: str | None = None
+    negative_report_count: int = 0
+    rating_avg: float = 0.0
+    rating_count: int = 0
     commute_preference: CommutePreferenceOut | None = None
     vehicles: list[VehicleOut] = Field(default_factory=list)
 
 
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=32)
     campus_name: str | None = Field(default=None, min_length=2, max_length=120)
     home_area: str | None = Field(default=None, min_length=2, max_length=120)
+    department: str | None = Field(default=None, max_length=120)
+    academic_year: str | None = Field(default=None, max_length=40)
+    bio: str | None = Field(default=None, max_length=280)
     fcm_token: str | None = Field(default=None, max_length=255)
+
+
+class AdminVerificationDecision(BaseModel):
+    decision: str = Field(pattern="^(verified|rejected)$")
+    reason: str | None = Field(default=None, max_length=255)
+
+
+class AdminModerationAction(BaseModel):
+    action: str = Field(pattern="^(suspend|ban|reinstate)$")
+    reason: str | None = Field(default=None, max_length=255)
 
 
 class AuthSessionRequest(BaseModel):
