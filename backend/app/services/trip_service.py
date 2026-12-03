@@ -48,6 +48,11 @@ async def create_trip(db: AsyncSession, driver: User, payload: TripCreate) -> Tr
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your driver account is currently suspended pending admin review.",
         )
+    if driver.profession == "student" and driver.student_verification_status != "verified":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Students must verify their Student ID card before offering rides.",
+        )
     if driver.driver_verification_status != "verified":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -33,6 +33,7 @@ class User(UUIDTimestampMixin, Base):
     department: Mapped[str | None] = mapped_column(String(120), nullable=True)
     academic_year: Mapped[str | None] = mapped_column(String(40), nullable=True)
     bio: Mapped[str | None] = mapped_column(String(280), nullable=True)
+    profession: Mapped[str] = mapped_column(String(32), default="student", nullable=False)
     role: Mapped[str] = mapped_column(String(24), default="user", nullable=False)
 
     # Student verification

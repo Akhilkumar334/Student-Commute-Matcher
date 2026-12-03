@@ -71,6 +71,8 @@ async def update_my_profile(
         current_user.academic_year = payload.academic_year.strip() or None
     if payload.bio is not None:
         current_user.bio = payload.bio.strip() or None
+    if payload.profession is not None:
+        current_user.profession = payload.profession
     if payload.fcm_token is not None:
         current_user.fcm_token = payload.fcm_token
 
@@ -108,6 +110,7 @@ async def submit_driver_verification(
     registration_number: str = Form(..., min_length=3, max_length=40),
     total_passenger_capacity: int = Form(3),
     has_ac: bool = Form(True),
+    profession: str | None = Form(None),
     license_image: UploadFile = File(...),
     rc_image: UploadFile | None = File(None),
     current_user: User = Depends(get_current_user),
@@ -116,6 +119,10 @@ async def submit_driver_verification(
     """Upload driving licence & vehicle RC locally, register vehicle, and set driver verification pending."""
     if vehicle_type not in {"car", "bike"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="vehicle_type must be 'car' or 'bike'")
+    if profession is not None:
+        if profession not in {"student", "faculty", "local_driver", "driver"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid profession")
+        current_user.profession = profession
 
     license_path = await save_verification_upload(
         license_image,

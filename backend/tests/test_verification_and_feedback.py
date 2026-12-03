@@ -99,15 +99,7 @@ async def test_profile_and_local_verification_uploads_and_admin_approval(
     assert drv_data["vehicle_rc_image_path"].startswith("/uploads/driver_docs/")
     assert (UPLOAD_ROOT / drv_data["driver_license_image_path"].removeprefix("/uploads/")).is_file()
 
-    # 5. Admin verifies both student and driver
-    verify_stu = await client.post(
-        f"/api/v1/admin/users/{user_id}/verify-student",
-        headers=ADMIN_HEADERS,
-        json={"decision": "verified"},
-    )
-    assert verify_stu.status_code == 200
-    assert verify_stu.json()["student_verification_status"] == "verified"
-
+    # 5. Admin verifies driver first — student still blocked until Student ID is verified!
     verify_drv = await client.post(
         f"/api/v1/admin/users/{user_id}/verify-driver",
         headers=ADMIN_HEADERS,
@@ -115,6 +107,33 @@ async def test_profile_and_local_verification_uploads_and_admin_approval(
     )
     assert verify_drv.status_code == 200
     assert verify_drv.json()["driver_verification_status"] == "verified"
+
+    still_blocked = await client.post(
+        "/api/v1/trips",
+        headers=NEW_DRIVER_HEADERS,
+        json={
+            "origin_name": "Palampur",
+            "origin_landmark": "Bus Stand",
+            "destination_name": "RBU Campus",
+            "destination_gate": "Main Gate",
+            "departure_at": departure,
+            "vehicle_type": "car",
+            "total_seats": 2,
+            "max_detour_km": 2.0,
+            "pickup_flexibility_min": 10,
+            "has_ac": True,
+        },
+    )
+    assert still_blocked.status_code == 403
+
+    # Admin verifies student ID as well -> now allowed!
+    verify_stu = await client.post(
+        f"/api/v1/admin/users/{user_id}/verify-student",
+        headers=ADMIN_HEADERS,
+        json={"decision": "verified"},
+    )
+    assert verify_stu.status_code == 200
+    assert verify_stu.json()["student_verification_status"] == "verified"
 
     # 6. Verified driver can now publish a ride
     allowed_resp = await client.post(

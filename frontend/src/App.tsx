@@ -9,6 +9,7 @@ import CampusMap, {
 } from "./components/CampusMap";
 import FeedbackModal from "./components/FeedbackModal";
 import LocationSearchInput from "./components/LocationSearchInput";
+import OfferVerificationPopup from "./components/OfferVerificationPopup";
 import ProfileAndVerification from "./components/ProfileAndVerification";
 import { RideRequestsPage } from "./components/ProviderRequests";
 import { Button, Icon, MatchRing, type IconName } from "./components/ui";
@@ -85,11 +86,12 @@ const PREVIEW_USER: UserOut = {
   department: "B.Tech CSE",
   academic_year: "3rd Year",
   bio: "Daily morning commuter along Palampur - RBU corridor.",
+  profession: "student",
   role: "admin",
   student_id_number: "RBU2023CS014",
-  student_verification_status: "verified",
-  driving_license_number: "HP37-20230014821",
-  driver_verification_status: "verified",
+  student_verification_status: "unverified",
+  driving_license_number: "",
+  driver_verification_status: "unverified",
   is_suspended: false,
   is_banned: false,
   negative_report_count: 0,
@@ -1468,13 +1470,6 @@ function OfferDrawer({
   };
 
   const maxAllowedSeats = vehicleType === "bike" ? 1 : 4;
-  const driverBlockedReason = user.is_banned
-    ? "Your driver account has been permanently banned by an administrator."
-    : user.is_suspended
-      ? "Your driver account is currently suspended pending admin review."
-      : user.driver_verification_status !== "verified"
-        ? "Only verified drivers can offer rides. Submit your driving licence and vehicle details for admin verification."
-        : null;
 
   return (
     <div className="overlay" onMouseDown={close}>
@@ -1493,31 +1488,6 @@ function OfferDrawer({
             <Icon name="close" />
           </button>
         </div>
-        {driverBlockedReason ? (
-          <div className="drawer-body" style={{ display: "grid", placeItems: "center" }}>
-            <div className="cx-empty-matches" style={{ maxWidth: "420px" }}>
-              <p className="eyebrow">DRIVER VERIFICATION REQUIRED</p>
-              <h2 style={{ marginBottom: "10px" }}>Verification needed to offer rides</h2>
-              <p>{driverBlockedReason}</p>
-              <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
-                <Button variant="secondary" onClick={close}>
-                  Close
-                </Button>
-                {!user.is_banned && (
-                  <Button
-                    onClick={() => {
-                      close();
-                      onGoVerify();
-                    }}
-                  >
-                    Go to Driver Verification
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <>
         <div className="stepper">
           {["Route", "Vehicle", "Preferences", "Review"].map((label, i) => (
             <div className={step >= i + 1 ? "active" : ""} key={label}>
@@ -1779,8 +1749,6 @@ function OfferDrawer({
             {step < 4 ? "Continue" : submitting ? "Publishing..." : "Publish Trip"}
           </Button>
         </div>
-          </>
-        )}
       </aside>
     </div>
   );
@@ -2104,6 +2072,7 @@ export default function App() {
   );
   const [active, setActive] = useState("home");
   const [offerOpen, setOfferOpen] = useState(false);
+  const [verifyPopupOpen, setVerifyPopupOpen] = useState(false);
   const [rebalanceOpen, setRebalanceOpen] = useState(false);
   const [feedbackTrip, setFeedbackTrip] = useState<TripTimelineItem | null>(null);
   const [toast, setToast] = useState("");
@@ -2288,6 +2257,20 @@ export default function App() {
   const handlePublishTrip = async (
     payload: Parameters<typeof api.createTrip>[0]
   ) => {
+    if (
+      user &&
+      (user.is_banned ||
+        user.is_suspended ||
+        user.driver_verification_status !== "verified" ||
+        (user.profession === "student" &&
+          user.student_verification_status !== "verified"))
+    ) {
+      setOfferOpen(false);
+      setVerifyPopupOpen(true);
+      notify("Complete driver verification before publishing your ride");
+      return;
+    }
+
     if (!backendConnected) {
       const dt = new Date(payload.departure_at);
       const newRide: OfferedRide = {
@@ -2671,6 +2654,19 @@ export default function App() {
           onChangePickup={setPickup}
           onChangeDropoff={setDropoff}
           onPublish={handlePublishTrip}
+        />
+      )}
+      {verifyPopupOpen && (
+        <OfferVerificationPopup
+          user={user}
+          backendConnected={backendConnected}
+          onClose={() => setVerifyPopupOpen(false)}
+          onUserUpdated={setUser}
+          onNotify={notify}
+          onOpenProfile={() => {
+            setVerifyPopupOpen(false);
+            setActive("profile");
+          }}
         />
       )}
       {feedbackTrip && (

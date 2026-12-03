@@ -15,6 +15,7 @@ interface ProfileAndVerificationProps {
     department: string;
     academic_year: string;
     bio: string;
+    profession: "student" | "faculty" | "local_driver" | "driver";
   }) => Promise<void>;
   onUserUpdated: (user: UserOut) => void;
   onNotify: (msg: string) => void;
@@ -57,6 +58,9 @@ export default function ProfileAndVerification({
   const [department, setDepartment] = useState(user.department ?? "");
   const [academicYear, setAcademicYear] = useState(user.academic_year ?? "");
   const [bio, setBio] = useState(user.bio ?? "");
+  const [profession, setProfession] = useState<
+    "student" | "faculty" | "local_driver" | "driver"
+  >(user.profession || "student");
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Student verification state
@@ -102,6 +106,7 @@ export default function ProfileAndVerification({
     setDepartment(user.department ?? "");
     setAcademicYear(user.academic_year ?? "");
     setBio(user.bio ?? "");
+    setProfession(user.profession || "student");
     setStudentIdNumber(user.student_id_number ?? "");
     if (user.student_id_image_path) {
       setStudentPreview(resolveDocUrl(user.student_id_image_path));
@@ -138,6 +143,7 @@ export default function ProfileAndVerification({
         department: department.trim(),
         academic_year: academicYear.trim(),
         bio: bio.trim(),
+        profession,
       });
     } finally {
       setSavingProfile(false);
@@ -386,6 +392,22 @@ export default function ProfileAndVerification({
                 onChange={(e) => setHomeArea(e.target.value)}
                 placeholder="e.g. Palampur"
               />
+            </label>
+            <label>
+              <span>PROFESSION</span>
+              <select
+                value={profession}
+                onChange={(e) =>
+                  setProfession(
+                    e.target.value as "student" | "faculty" | "local_driver" | "driver"
+                  )
+                }
+              >
+                <option value="student">College Student</option>
+                <option value="faculty">Faculty / Staff</option>
+                <option value="local_driver">Local Driver</option>
+                <option value="driver">Regular Driver</option>
+              </select>
             </label>
             <label>
               <span>DEPARTMENT / PROGRAM</span>

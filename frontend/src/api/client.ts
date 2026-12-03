@@ -66,6 +66,7 @@ export const api = {
     department?: string;
     academic_year?: string;
     bio?: string;
+    profession?: "student" | "faculty" | "local_driver" | "driver";
   }) =>
     apiFetch<UserOut>("/users/me", {
       method: "PATCH",

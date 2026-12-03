@@ -77,6 +77,7 @@ class UserOut(BaseModel):
     department: str | None = None
     academic_year: str | None = None
     bio: str | None = None
+    profession: str = "student"
     role: str = "user"
     student_id_number: str | None = None
     student_id_image_path: str | None = None
@@ -106,6 +107,7 @@ class UserUpdate(BaseModel):
     department: str | None = Field(default=None, max_length=120)
     academic_year: str | None = Field(default=None, max_length=40)
     bio: str | None = Field(default=None, max_length=280)
+    profession: str | None = Field(default=None, pattern="^(student|faculty|local_driver|driver)$")
     fcm_token: str | None = Field(default=None, max_length=255)
 
 

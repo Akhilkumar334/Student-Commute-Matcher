@@ -38,6 +38,7 @@ export interface UserOut {
   department?: string | null;
   academic_year?: string | null;
   bio?: string | null;
+  profession: "student" | "faculty" | "local_driver" | "driver";
   role?: string;
   student_id_number?: string | null;
   student_id_image_path?: string | null;

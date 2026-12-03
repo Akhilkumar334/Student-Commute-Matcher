@@ -216,6 +216,9 @@ export default function AdminDashboard({
                   <div className="admin-user-info">
                     <div className="pv-name-row">
                       <h3>{u.full_name}</h3>
+                      <span className="verify-badge student" style={{ textTransform: "capitalize" }}>
+                        {u.profession.replace("_", " ")}
+                      </span>
                       {u.driver_verification_status === "verified" && (
                         <span className="verify-badge driver">Verified Driver</span>
                       )}

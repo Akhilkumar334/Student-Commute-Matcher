@@ -39,6 +39,12 @@ async def test_publish_request_accept_and_rebalance_flow(client: AsyncClient) ->
         json={"decision": "verified"},
     )
     assert verify_resp.status_code == 200
+    verify_stu = await client.post(
+        f"/api/v1/admin/users/{driver_id}/verify-student",
+        headers=ADITYA_HEADERS,
+        json={"decision": "verified"},
+    )
+    assert verify_stu.status_code == 200
 
     # 1. Verified driver publishes a 1-seat trip
     trip_resp = await client.post(

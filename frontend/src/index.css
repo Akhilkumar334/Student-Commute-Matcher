@@ -2852,3 +2852,78 @@ h1,h2,h3,p { margin-top: 0; }
     padding: 18px 16px;
   }
 }
+
+/* Offer Verification Popup */
+.verify-popup-modal {
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.verify-popup-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 18px;
+}
+
+.verify-popup-steps span {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.verify-popup-steps span.active {
+  background: var(--brand);
+  color: var(--white);
+  border-color: var(--brand);
+}
+
+.verify-popup-steps span.done {
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  border-color: var(--brand-soft);
+}
+
+.profession-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.profession-card {
+  text-align: left;
+  border: 1px solid var(--line-dark);
+  background: var(--paper);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.profession-card.active {
+  border: 2px solid var(--brand);
+  background: var(--brand-soft);
+}
+
+.profession-card strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.profession-card small {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+@media (max-width: 700px) {
+  .profession-grid {
+    grid-template-columns: 1fr;
+  }
+}
